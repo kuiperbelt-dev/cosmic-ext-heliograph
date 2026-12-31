@@ -1,0 +1,43 @@
+[package]
+name = "cosmic-ext-heliograph"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "Phone connection for the COSMIC desktop, over the KDE Connect protocol"
+repository = "https://github.com/kuiperbelt-dev/cosmic-ext-heliograph"
+
+[workspace]
+members = [".", "crates/core"]
+exclude = ["vendor"]
+
+[dependencies]
+heliograph-core = { path = "crates/core" }
+# Sidebar, drawer, menus and empty page, the same in every one of the apps (vendor/README.md).
+cosmic-ext-parts = { path = "vendor/cosmic-ext-parts" }
+# Lines for the system log.
+cosmic-ext-log = { path = "vendor/cosmic-ext-parts/log" }
+# Dates in the list of files and of what was sent.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# Thumbnails of the copied pictures.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# Software renderer only: the GPU renderer starts later and uses more memory.
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["about", "a11y", "applet", "applet-token", "winit", "wayland", "tokio", "multi-window", "single-instance", "xdg-portal"] }
+futures = "0.3"
+# The desktop's shared thumbnails: their names, and the time each was made for.
+md-5 = "0.10"
+png = "0.18"
+url = "2"
+# The window's last page and size.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+rust-embed = "8"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "signal", "process"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+debug = 1

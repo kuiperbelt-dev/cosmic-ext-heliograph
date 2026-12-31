@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Heliograph
+Comment=Panel icon for your phone
+Exec=cosmic-ext-heliograph-applet
+Icon=dev.kuiperbelt.Heliograph
+Terminal=false
+Categories=COSMIC;
+NoDisplay=true
+StartupNotify=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>dev.kuiperbelt.Heliograph</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+
+  <name>Heliograph</name>
+  <summary>Your phone's photos, files and copied text on your computer</summary>
+
+  <developer id="dev.kuiperbelt">
+    <name>Kuiperbelt</name>
+  </developer>
+
+  <description>
+    <p>
+      Connects your Android phone to your computer over your own Wi-Fi, without an account. The phone runs the
+      free KDE Connect app.
+    </p>
+    <ul>
+      <li>New photos and videos are copied to your computer by themselves</li>
+      <li>Copy text on one, paste it on the other</li>
+      <li>Send files and links to the phone, and share them from it</li>
+      <li>Look through the phone's files and copy or delete them</li>
+      <li>Make the phone ring when you can't find it</li>
+      <li>See its battery in the panel</li>
+    </ul>
+  </description>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The latest pictures and what was sent and received</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-heliograph/main/docs/images/overview.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The phone's files</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-heliograph/main/docs/images/files.png</image>
+    </screenshot>
+  </screenshots>
+
+  <launchable type="desktop-id">dev.kuiperbelt.Heliograph.desktop</launchable>
+
+  <url type="homepage">https://github.com/kuiperbelt-dev/cosmic-ext-heliograph</url>
+  <url type="bugtracker">https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/issues</url>
+
+  <content_rating type="oars-1.1"/>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <provides>
+    <binary>cosmic-ext-heliograph</binary>
+  </provides>
+
+  <releases>
+    <!-- Not released yet: the date is set when it is. -->
+    <release version="0.1.0" date="2026-12-30" type="development">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

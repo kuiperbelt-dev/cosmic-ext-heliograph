@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Heliograph
+GenericName=Phone connection
+Comment=Your phone's photos, files and copied text on this computer
+Keywords=phone;android;samsung;photos;kde connect;clipboard;files;sync;find my phone;
+Exec=cosmic-ext-heliograph
+Icon=dev.kuiperbelt.Heliograph
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=dev.kuiperbelt.Heliograph

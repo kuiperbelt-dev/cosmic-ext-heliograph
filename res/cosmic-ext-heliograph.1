@@ -1,0 +1,60 @@
+.TH COSMIC-EXT-HELIOGRAPH 1 "December 2026" "cosmic-ext-heliograph 0.1.0" "User Commands"
+.SH NAME
+cosmic-ext-heliograph \- phone connection for the COSMIC desktop
+.SH SYNOPSIS
+.B cosmic-ext-heliograph
+.br
+.B cosmic-ext-heliograph daemon
+.RI [ options ]
+.SH DESCRIPTION
+Connects an Android phone that runs the KDE Connect app: copies its new pictures, shares copied text, sends and
+receives files, and shows the files on it. A second start brings the open window forward.
+.PP
+.B daemon
+runs the part that talks to the phone. The window starts it when it is needed, and it starts at login once a phone
+is paired.
+.SH OPTIONS
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Print the usage and exit.
+.SS Options of daemon
+.TP
+.BI \-\-state\-dir " DIR"
+Keep the key, the paired phones and their settings here.
+.TP
+.BI \-\-download\-dir " DIR"
+Put received files here.
+.TP
+.BI \-\-name " NAME"
+The name phones see. Without it, the computer's name.
+.TP
+.B \-\-if\-paired
+End at once when no phone is paired.
+.TP
+.BI \-\-bind\-only " ADDRESS" " \fR[\fB\-\-udp\-port\fR \fIPORT\fR]"
+Listen on this address only and look for no phones. For tests.
+.SH ENVIRONMENT
+.TP
+.B KUIPERBELT_LOG
+.B debug
+adds more lines to the system log,
+.B stderr
+prints them instead.
+.SH FILES
+.TP
+.I ~/.config/cosmic-ext-heliograph/
+This computer's key, the paired phones, their settings, the last 50 items sent and received, and which pictures were
+copied.
+.TP
+.I ~/.local/state/cosmic-ext-heliograph/
+The window's size, last page and folder.
+.TP
+.I ~/.cache/cosmic-ext-heliograph/
+Copies of files that were looked at, removed later.
+.SH NETWORK
+Listens on UDP port 1716 and the first free TCP port from 1716 to 1764.
+.SH SEE ALSO
+.BR cosmic\-ext\-heliograph\-applet (1)

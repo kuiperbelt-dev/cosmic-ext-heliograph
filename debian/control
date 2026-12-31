@@ -1,0 +1,25 @@
+Source: cosmic-ext-heliograph
+Section: utils
+Priority: optional
+Maintainer: Preston Brown <7024735+prestonbrown@users.noreply.github.com>
+Build-Depends:
+    debhelper-compat (=13),
+    just (>= 1.13),
+    libxkbcommon-dev,
+    pkg-config,
+    rust-all,
+Standards-Version: 4.6.2
+Homepage: https://github.com/kuiperbelt-dev/cosmic-ext-heliograph
+Rules-Requires-Root: no
+
+Package: cosmic-ext-heliograph
+Architecture: amd64 arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, fuse3, libglib2.0-bin, libwayland-client0, libxkbcommon0,
+    xdg-utils
+Recommends: avahi-utils
+Suggests: cosmic-ext-previewer
+Description: phone connection for the COSMIC(TM) desktop
+ Heliograph connects an Android phone that runs the KDE Connect app. It
+ copies new photos to the computer, shares copied text, sends and receives
+ files, shows the phone's files, and makes the phone ring. It comes with a
+ panel applet.
