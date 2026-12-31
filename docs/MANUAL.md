@@ -182,7 +182,10 @@ does not ring until that is tapped.
 - KDE Connect asks Android for this, but the Play Store turns it off when it installs an app that is not for calls or
   alarms. Heliograph cannot see that it is off.
 - Many other apps in that list can be on. They may have been installed before Google made this rule.
-- Try it once with the screen off, before you need it.
+- **A folded flip phone may stay silent** with its screen off, even with the switch on. KDE Connect has an
+  [open report](https://bugs.kde.org/show_bug.cgi?id=498746) about it.
+- Do Not Disturb on the phone can also keep it from ringing.
+- Try it once with the screen off, and folded if it folds, before you need it.
 - The phone has to be connected, so this works at home and not when it was left somewhere else.
 
 ## The panel icon
@@ -279,6 +282,7 @@ On the Files page:
 
 - With the screen off, it needs a switch in Android's Settings that is often off, even when KDE Connect has every
   permission it asked for. See [Find my phone](#find-my-phone), or press **Not ringing?** in the message.
+- A folded phone, or one set to Do Not Disturb, may stay silent even so.
 
 **Copied text does not arrive on the phone**
 
