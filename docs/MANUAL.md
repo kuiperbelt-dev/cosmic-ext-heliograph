@@ -47,6 +47,8 @@ KDE Connect has a list of plugins for each paired computer. Heliograph uses thes
   files closed".
 - Android stops apps to save power. If the phone is often "Not connected", allow KDE Connect to run in the background
   in the phone's battery settings.
+- **Find my phone needs one more switch**, which is often off and is not in KDE Connect. Turn it on now, not when the
+  phone is lost: see [Find my phone](#find-my-phone).
 
 ### Removing a phone
 
@@ -170,10 +172,16 @@ Before deleting:
 
 **Find my phone** makes the phone ring at full volume, also when it is set to silent. **Found it** on the phone stops it.
 
-- **Allow it first, on Android 14 and later:** this is in Android's own Settings, not in KDE Connect. Search the
-  phone's Settings for "full screen", open the list of apps, and turn on KDE Connect. It is under
-  Apps > Special access, and the name differs by phone. Without it, a phone whose screen is off shows only a
-  notification and does not ring until that is tapped.
+**Allow it first, on Android 14 and later.** Without this, a phone whose screen is off shows only a notification, and
+does not ring until that is tapped.
+
+1. Open Android's own **Settings** and search for "full screen". It is also under Apps > Special access. The name
+   differs by phone.
+2. Open the list of apps and turn on **KDE Connect**.
+
+- KDE Connect asks Android for this, but the Play Store turns it off when it installs an app that is not for calls or
+  alarms. Heliograph cannot see that it is off.
+- Many other apps in that list can be on. They may have been installed before Google made this rule.
 - Try it once with the screen off, before you need it.
 - The phone has to be connected, so this works at home and not when it was left somewhere else.
 
@@ -269,7 +277,8 @@ On the Files page:
 
 **Find my phone does not ring**
 
-- Press **Not ringing?** in the message, or see [Find my phone](#find-my-phone): Android needs a permission for it.
+- With the screen off, it needs a switch in Android's Settings that is often off, even when KDE Connect has every
+  permission it asked for. See [Find my phone](#find-my-phone), or press **Not ringing?** in the message.
 
 **Copied text does not arrive on the phone**
 
