@@ -2,13 +2,13 @@
 
 # Heliograph
 
-Connects your Android phone to your COSMIC desktop. New photos are copied to your Pictures folder, files go both ways, and text you copy on one can be pasted on the other. It works over your own Wi-Fi, without an account.
+Connects your Android phone to your COSMIC desktop. Photos, files and copied text go back and forth over your own Wi-Fi, without a cable or an account.
 
 [Manual](docs/MANUAL.md) · [kuiperbelt.dev/heliograph](https://kuiperbelt.dev/heliograph/) · [What's new](CHANGELOG.md)
 
 ![Heliograph with a phone's latest pictures, a place to drop files, and what was sent and received](docs/images/overview.png)
 
-You can look through the phone's files without copying them first, drag them into your file manager, and make the phone ring when you can't find it. The phone runs the free [KDE Connect](https://kdeconnect.kde.org) app, so there's nothing of mine to install on it.
+New photos are copied to your Pictures folder. You can look through the phone's files without copying them first, drag them into your file manager, and make the phone ring when you can't find it. The phone runs the free [KDE Connect](https://kdeconnect.kde.org) app, so there's nothing of mine to install on it.
 
 ## Install
 
