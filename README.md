@@ -2,7 +2,7 @@
 
 # Heliograph
 
-Your Android phone and your COSMIC desktop, working together. New photos show up on your computer by themselves. Copy text on one and paste it on the other, and send files both ways, over your own Wi-Fi and without an account.
+Connects your Android phone to your COSMIC desktop. New photos are copied to your Pictures folder, files go both ways, and text you copy on one can be pasted on the other. It works over your own Wi-Fi, without an account.
 
 [Manual](docs/MANUAL.md) · [kuiperbelt.dev/heliograph](https://kuiperbelt.dev/heliograph/) · [What's new](CHANGELOG.md)
 
