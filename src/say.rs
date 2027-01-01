@@ -29,6 +29,7 @@ pub fn send(code: &str) -> String {
         "source" => fl!("send-error-source"),
         "source-changed" => fl!("send-error-source-changed"),
         "too-many-names" => fl!("send-error-too-many-names"),
+        "too-many" => fl!("send-error-too-many"),
         "canceled" => fl!("send-error-canceled"),
         "outside" => fl!("send-error-outside"),
         "no-folder" => fl!("send-error-no-folder"),
@@ -79,6 +80,7 @@ fn phone_code(code: &str) -> Option<String> {
         "changed" => fl!("phone-files-error-changed"),
         "not-empty" => fl!("phone-files-error-not-empty"),
         "bad-name" => fl!("phone-files-error-bad-name"),
+        "exists" => fl!("phone-files-error-exists"),
         _ => return None,
     })
 }
@@ -104,6 +106,20 @@ pub fn other(reason: &str) -> String {
             cosmic_ext_log::debug!("call-failed", "Its reason: {reason}");
             fl!("call-failed")
         }
+    }
+}
+
+/// Why a notification could not be answered or cleared.
+pub fn note(reason: &str) -> String {
+    match reason {
+        "notification-gone" => fl!("notification-error-gone"),
+        "not-clearable" => fl!("notification-error-not-clearable"),
+        "no-reply" => fl!("notification-error-no-reply"),
+        "already-answered" => fl!("notification-error-answered"),
+        "changed" => fl!("reply-other-conversation"),
+        "reply-empty" => fl!("notification-error-empty"),
+        "reply-too-long" => fl!("notification-error-long"),
+        _ => other(reason),
     }
 }
 

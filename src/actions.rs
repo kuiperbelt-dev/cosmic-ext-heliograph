@@ -1,19 +1,23 @@
 //! What the window asks of the daemon, and what its commands do.
 
 use crate::app::{
-    App, CANCEL, Copy, DIAL, Dialog, Drag, Drawer, FILE_LIST, Looking, Message, Page, Pressed,
-    View, thumbnails,
+    App, CANCEL, Copy, DIAL, Dialog, Drag, Drawer, FILE_LIST, Looking, Message, NAME_FIELD, Page,
+    Pressed, SEARCH_FIELD, View, thumbnails,
 };
 use crate::client;
 use crate::files::{Column, columns_in};
 use crate::fl;
 use crate::keys::Command;
-use crate::model::{ClipboardSettings, Deletion, Device, Entry, PhoneEntry, Transfer};
+use crate::model::{
+    ClipboardSettings, Deletion, Device, Entry, NoteSettings, PhoneEntry, Transfer,
+};
+use crate::notes;
 use crate::previews::{self, Key};
 use cosmic::app::Task;
 use cosmic::iced::widget::operation;
 use cosmic::iced::widget::scrollable::AbsoluteOffset;
 use cosmic::widget;
+use cosmic_ext_parts::search;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -146,15 +150,108 @@ impl App {
     }
 
     pub fn load_phone(&self) -> Task<Message> {
-        Task::batch([self.fetch_pictures(), self.fetch_clipboard()])
+        Task::batch([
+            self.fetch_pictures(),
+            self.fetch_clipboard(),
+            self.fetch_notes(self.phone.id.clone()),
+            self.fetch_note_settings(),
+        ])
+    }
+
+    pub fn fetch_notes(&self, id: String) -> Task<Message> {
+        if id.is_empty() {
+            return Task::none();
+        }
+        let known = self.note_pictures.keys().cloned().collect();
+        self.ask(|p| async move {
+            let answer = client::notes(&p, &id, known).await;
+            Message::Notes(id, answer)
+        })
+    }
+
+    pub fn fetch_note_settings(&self) -> Task<Message> {
+        let id = self.phone.id.clone();
+        if id.is_empty() {
+            return Task::none();
+        }
+        self.ask(|p| async move {
+            let answer = client::call::<_, Dict>(&p, "NotificationSettings", &(id.as_str(),)).await;
+            let settings = answer.ok().and_then(|m| NoteSettings::from_dict(&m));
+            Message::NoteSettings(id, settings)
+        })
+    }
+
+    /// The notification whose popup was clicked, if one was.
+    pub fn take_clicked(&self) -> Task<Message> {
+        self.ask(|p| async move {
+            match client::call::<_, (String, u64)>(&p, "TakeShownNotification", &()).await {
+                Ok((id, number)) if !id.is_empty() => Message::PopupClicked(id, number),
+                _ => Message::Shown,
+            }
+        })
+    }
+
+    pub fn note_act(&mut self, act: notes::Act) -> Task<Message> {
+        let id = self.phone.id.clone();
+        let Some(list) = self.notes.get_mut(&id) else {
+            return Task::none();
+        };
+        let opens = matches!(act, notes::Act::Reply(_));
+        let call = list.act(act);
+        if opens {
+            return widget::text_input::focus(crate::ui::notes::REPLY_FIELD.clone());
+        }
+        let Some(call) = call else {
+            return Task::none();
+        };
+        self.ask(|p| async move {
+            let answer = client::note_call(&p, &id, &call).await;
+            match call {
+                notes::Call::Reply { number, .. } => Message::Replied(id, number, answer),
+                _ => Message::NoteCalled(id, answer),
+            }
+        })
+    }
+
+    pub fn set_notes(&self, show: bool, text: bool) -> Task<Message> {
+        self.call(
+            "SetNotificationSettings",
+            (self.phone.id.clone(), show, text),
+        )
+    }
+
+    pub fn set_note_app(&self, app: String, choice: &'static str) -> Task<Message> {
+        self.call("SetNotificationApp", (self.phone.id.clone(), app, choice))
     }
 
     /// Reads what the view that is open shows.
     pub fn load_view(&mut self) -> Task<Message> {
+        self.sync_files();
         match self.view_open() {
+            View::Overview if self.downloads_shown() => {
+                let list = self.list_folder(self.files.path.clone());
+                Task::batch([list, self.read_pictures()])
+            }
             View::Overview => self.read_pictures(),
             View::Files => self.list_folder(self.start_folder()),
         }
+    }
+
+    /// The Overview has the card of the phone's downloads: a phone with files whose pictures are
+    /// not copied and that has nothing left to answer about them.
+    pub fn downloads_shown(&self) -> bool {
+        self.view_open() == View::Overview
+            && self.device().is_some_and(Device::offers_files)
+            && self
+                .phone
+                .pictures
+                .as_ref()
+                .is_some_and(|p| !p.on && !p.offer)
+    }
+
+    /// Entries of the phone are on screen, to select and act on.
+    pub fn listing_shown(&self) -> bool {
+        self.page != Page::Add && (self.view_open() == View::Files || self.downloads_shown())
     }
 
     pub fn show(&mut self, view: View) -> Task<Message> {
@@ -186,17 +283,24 @@ impl App {
 
     pub fn list_folder(&mut self, path: String) -> Task<Message> {
         let Some(device) = self.device().filter(|d| d.reachable && d.serves_files) else {
+            // Nothing is on its way to a phone that cannot be asked.
+            self.files.loading = None;
             return Task::none();
         };
         let id = device.id.clone();
         self.files.device = id.clone();
-        self.files.asked += 1;
+        self.listings += 1;
+        self.files.asked = self.listings;
         self.files.loading = Some(path.clone());
         if path != self.files.path {
+            self.files.select_next = None;
             self.files.kept.clear();
         }
         self.files.error = None;
         let asked = self.files.asked;
+        if self.files.downloads {
+            self.downloads_listed = Some(Instant::now());
+        }
         self.ask(move |p| async move {
             let body = (id.as_str(), path.as_str(), false);
             let answer =
@@ -210,8 +314,14 @@ impl App {
         })
     }
 
-    /// Keeps the list's measures with the window's.
+    /// Puts the listing of the view that is open in front, and keeps its measures with the
+    /// window's.
     pub fn sync_files(&mut self) {
+        if self.files.downloads != (self.view_open() == View::Overview) {
+            std::mem::swap(&mut self.files, &mut self.aside);
+            self.files.view_h = self.height;
+            (self.pressed, self.drag) = (None, None);
+        }
         let sp = cosmic::theme::spacing();
         self.files.columns =
             columns_in(crate::ui::width_of_page(self) - 2.0 * f32::from(sp.space_s));
@@ -261,7 +371,7 @@ impl App {
     }
 
     /// Scrolls to the keyboard's row when it is out of view.
-    fn reveal(&mut self) -> Task<Message> {
+    pub fn reveal(&mut self) -> Task<Message> {
         match self.files.reveal() {
             Some(y) => {
                 self.files.scroll_y = y;
@@ -303,7 +413,7 @@ impl App {
         })
     }
 
-    fn connected(&self) -> Option<String> {
+    pub fn connected(&self) -> Option<String> {
         self.device().filter(|d| d.reachable).map(|d| d.id.clone())
     }
 
@@ -393,6 +503,12 @@ impl App {
         Task::batch(calls)
     }
 
+    /// Asks for folders to send to the phone whose page is open now.
+    pub fn choose_folders(&self, folder: Option<String>) -> Task<Message> {
+        let id = self.phone.id.clone();
+        cosmic::task::future(async move { Message::Dropped(id, chosen_folders().await, folder) })
+    }
+
     /// Asks for files for the phone whose page is open now.
     pub fn choose_files(&self, folder: Option<String>) -> Task<Message> {
         let id = self.phone.id.clone();
@@ -468,7 +584,9 @@ impl App {
         let many = self.files.selected.len() > 1 && self.files.selected.contains(&index);
         let waits = plain && (folder || many);
         self.drag = None;
-        self.pressed = Some(Pressed { index, waits });
+        let path = self.files.child(index);
+        self.last_row.clone_from(&path);
+        self.pressed = path.map(|path| Pressed { path, waits });
         if waits {
             Task::none()
         } else {
@@ -478,7 +596,9 @@ impl App {
 
     pub fn row_release(&mut self, index: usize) -> Task<Message> {
         match self.pressed.take() {
-            Some(p) if p.waits && p.index == index => self.row_click(index),
+            Some(p) if p.waits && self.files.child(index).as_ref() == Some(&p.path) => {
+                self.row_click(index)
+            }
             _ => Task::none(),
         }
     }
@@ -486,7 +606,11 @@ impl App {
     /// Gets the folder that the dragged files are in: the whole selection when the press was on
     /// a selected entry, else that entry alone.
     pub fn drag_begin(&mut self) -> Task<Message> {
-        let Some(Pressed { index, .. }) = self.pressed else {
+        let Some(Pressed { path, .. }) = &self.pressed else {
+            return Task::none();
+        };
+        let at = |i: &usize| self.files.child(*i).as_ref() == Some(path);
+        let Some(index) = (0..self.files.entries.len()).find(at) else {
             return Task::none();
         };
         let Some(id) = self.connected().filter(|id| *id == self.files.device) else {
@@ -648,6 +772,10 @@ impl App {
         if self.modifiers.control() || self.modifiers.shift() || self.files.just_opened() {
             return Task::none();
         }
+        // The first press was on another file that has stood in this place.
+        if self.last_row != self.files.child(index) {
+            return Task::none();
+        }
         self.look(index)
     }
 
@@ -739,7 +867,7 @@ impl App {
         let Some(l) = &self.looking else {
             return Task::none();
         };
-        let shown = self.view_open() == View::Files
+        let shown = self.listing_shown()
             && self.page == Page::Phone(l.device.clone())
             && self.device().is_some_and(|d| d.reachable)
             && self.files.path == l.folder
@@ -774,6 +902,11 @@ impl App {
         self.toasts.push(toast).map(cosmic::Action::App)
     }
 
+    /// What is selected may be deleted, and the phone is there to do it.
+    pub fn can_delete(&self) -> bool {
+        self.connected().is_some() && self.files.can_delete()
+    }
+
     /// Asks before what is selected is deleted: the phone has no trash.
     fn ask_delete(&mut self) -> Task<Message> {
         let paths = self.files.chosen_paths();
@@ -788,10 +921,174 @@ impl App {
         widget::button::focus(CANCEL.clone())
     }
 
+    /// Whether there is a folder to search on screen.
+    pub fn searchable(&self) -> bool {
+        self.view_open() == View::Files
+            && matches!(self.page, Page::Phone(_))
+            && !self.files.path.is_empty()
+            && self.files.error.is_none()
+    }
+
+    pub fn search_form(&self) -> search::Form {
+        search::form(
+            self.width,
+            self.files.searching || !self.files.query.is_empty(),
+        )
+    }
+
+    /// Shows the search box and gives it the keyboard.
+    pub fn open_search(&mut self) -> Task<Message> {
+        if !self.searchable() {
+            return Task::none();
+        }
+        self.files.searching = true;
+        // A box that was not there has to be drawn before it can take the keyboard.
+        cosmic::iced::Task::future(tokio::time::sleep(Duration::from_millis(30)))
+            .discard()
+            .chain(widget::text_input::focus(SEARCH_FIELD.clone()))
+            .chain(widget::text_input::move_cursor_to_end(SEARCH_FIELD.clone()))
+            // Nothing else would draw the box with the keyboard in it.
+            .chain(cosmic::task::message(Message::Called(Ok(()))))
+    }
+
+    pub fn search(&mut self, query: String) -> Task<Message> {
+        self.files.set_query(query);
+        match self.files.reveal() {
+            Some(_) if self.files.query.is_empty() => self.reveal(),
+            _ => scroll_files(0.0),
+        }
+    }
+
+    /// Opens what the keyboard is on, else the first that was found.
+    pub fn search_submit(&mut self) -> Task<Message> {
+        if self.files.query.is_empty() || self.files.entries.is_empty() {
+            return Task::none();
+        }
+        if self.files.cursor.is_none() {
+            self.files.click(0, false, false);
+        }
+        // Then the keys are for the list.
+        Task::batch([crate::app::unfocus(), self.command(Command::Open)])
+    }
+
+    /// Asks for the new name of what is selected.
+    fn ask_rename(&mut self) -> Task<Message> {
+        let Some((device, own)) = self.connected().zip(self.files.renamable()) else {
+            return Task::none();
+        };
+        let folder = self.files.chosen().any(|e| e.folder);
+        let name = own.1.clone();
+        // A file's ending stays when the name is typed over.
+        let stem = match name.rfind('.') {
+            Some(dot) if dot > 0 && !folder => name[..dot].chars().count(),
+            _ => name.chars().count(),
+        };
+        self.dialog = Some(Dialog::Name {
+            device,
+            folder: self.files.path.clone(),
+            own: Some(own),
+            name,
+            refused: None,
+        });
+        widget::text_input::focus(NAME_FIELD.clone()).chain(widget::text_input::select_range(
+            NAME_FIELD.clone(),
+            0,
+            stem,
+        ))
+    }
+
+    fn ask_new_folder(&mut self) -> Task<Message> {
+        let Some(device) = self.connected().filter(|_| self.searchable()) else {
+            return Task::none();
+        };
+        self.dialog = Some(Dialog::Name {
+            device,
+            folder: self.files.path.clone(),
+            own: None,
+            name: String::new(),
+            refused: None,
+        });
+        widget::text_input::focus(NAME_FIELD.clone())
+    }
+
+    fn send_name(&mut self, asked: Dialog) -> Task<Message> {
+        let Dialog::Name {
+            device,
+            folder,
+            own,
+            name,
+            ..
+        } = &asked
+        else {
+            return Task::none();
+        };
+        let old = own.as_ref().map(|o| o.1.as_str());
+        if old == Some(name.as_str()) {
+            return Task::none();
+        }
+        if self.files.name_problem(name, old).is_some() {
+            self.dialog = Some(asked);
+            return Task::none();
+        }
+        let (device, folder, name) = (device.clone(), folder.clone(), name.clone());
+        let path = own.as_ref().map(|o| o.0.clone());
+        self.ask(move |p| async move {
+            let answer = match &path {
+                Some(path) => {
+                    let body = (device.as_str(), path.as_str(), name.as_str());
+                    client::call::<_, ()>(&p, "RenameOnPhone", &body).await
+                }
+                None => {
+                    let body = (device.as_str(), folder.as_str(), name.as_str());
+                    client::call::<_, ()>(&p, "NewPhoneFolder", &body).await
+                }
+            };
+            Message::Named(Box::new(asked), answer)
+        })
+    }
+
+    /// Shows the folder with the new name selected, or says why the phone did not take it.
+    pub fn named(&mut self, mut asked: Dialog, result: Result<(), String>) -> Task<Message> {
+        let Dialog::Name {
+            device,
+            folder,
+            name,
+            refused,
+            ..
+        } = &mut asked
+        else {
+            return Task::none();
+        };
+        let open = self.files.device == *device && self.files.path == *folder;
+        let (folder, name) = (folder.clone(), name.clone());
+        match result {
+            Ok(()) if open => {
+                if !self.files.query.is_empty() {
+                    self.files.set_query(String::new());
+                }
+                let listing = self.list_folder(folder);
+                self.files.select_next = Some(name);
+                listing
+            }
+            Ok(()) => Task::none(),
+            Err(code) => {
+                let why = crate::say::phone_files(&code);
+                if open && self.dialog.is_none() {
+                    *refused = Some(why);
+                    self.dialog = Some(asked);
+                    widget::text_input::focus(NAME_FIELD.clone())
+                } else {
+                    self.toast(why)
+                }
+            }
+        }
+    }
+
     pub fn confirm(&mut self) -> Task<Message> {
         match self.dialog.take() {
             Some(Dialog::Unpair { id, .. }) => self.act("Unpair", id),
-            Some(Dialog::NotRinging) => Task::none(),
+            Some(Dialog::NotRinging | Dialog::SendTo { .. }) => Task::none(),
+            Some(asked @ Dialog::Name { .. }) => self.send_name(asked),
             Some(Dialog::Delete {
                 device,
                 paths,
@@ -805,11 +1102,16 @@ impl App {
                     .zip(&entries)
                     .map(|(path, e)| (path, if e.folder { 0 } else { e.size }, e.phone_time))
                     .collect();
-                self.ask(move |p| async move {
+                let call = self.ask(move |p| async move {
                     let body = (device.as_str(), named, contents);
                     let answer = client::call::<_, Deletion>(&p, "DeleteFromPhone", &body).await;
                     Message::Deleted(device, folder, answer)
-                })
+                });
+                let wait = cosmic::task::future(async {
+                    tokio::time::sleep(SLOW).await;
+                    Message::DeleteSlow
+                });
+                Task::batch([call, wait])
             }
             None => Task::none(),
         }
@@ -827,20 +1129,23 @@ impl App {
         let open = self.files.device == device && self.files.path == folder;
         let note = match result {
             Ok((deleted, kept)) => {
+                // What a cancel left is not news to the one who pressed it.
+                let stopped = kept.iter().any(|(_, code)| code == "canceled");
                 let kept: Vec<(String, String)> = kept
                     .into_iter()
+                    .filter(|(_, code)| code != "canceled")
                     .map(|(path, code)| {
                         let name = path.rsplit('/').next().unwrap_or_default().to_string();
                         (name, code)
                     })
                     .collect();
                 let gone = match deleted.len() {
+                    n if stopped => self.toast(fl!("delete-stopped", count = n)),
                     0 => Task::none(),
                     n => self.toast(fl!("deleted", count = n)),
                 };
                 let stayed = if open {
                     self.files.kept = kept;
-                    self.files.selected.clear();
                     Task::none()
                 } else if let Some((name, code)) = kept.into_iter().next() {
                     let reason = crate::say::phone_files(&code);
@@ -857,11 +1162,11 @@ impl App {
         } else {
             Task::none()
         };
-        Task::batch([note, again])
+        Task::batch([note, again, self.fetch_transfers()])
     }
 
     fn walk(&mut self, by: Walk, extend: bool) -> Task<Message> {
-        if self.view_open() != View::Files || self.page == Page::Add {
+        if !self.listing_shown() {
             return Task::none();
         }
         match by {
@@ -873,6 +1178,7 @@ impl App {
 
     pub fn command(&mut self, command: Command) -> Task<Message> {
         let files = self.view_open() == View::Files && self.page != Page::Add;
+        let listed = self.listing_shown();
         let grid = files && self.files.grid;
         match command {
             Command::AddPhone => self.go(Page::Add),
@@ -892,6 +1198,31 @@ impl App {
                 }
             }
             Command::SendFiles => self.choose_files(None),
+            Command::ListApp | Command::NeverApp => {
+                let notes = self.notes.get(&self.phone.id);
+                let app = notes.and_then(|n| {
+                    let at = |e: &&notes::Entry| Some(e.note.number) == self.pressed_note;
+                    n.shown.iter().find(at).map(|e| e.note.app.clone())
+                });
+                let choice = if command == Command::ListApp {
+                    "list"
+                } else {
+                    "never"
+                };
+                let Some(app) = app else {
+                    return Task::none();
+                };
+                // Nothing on screen changes, so say what did.
+                let said = match command {
+                    Command::ListApp => self.toast(fl!("app-list-only", app = app.clone())),
+                    _ => Task::none(),
+                };
+                Task::batch([said, self.set_note_app(app, choice)])
+            }
+            Command::SendFolder => self.choose_folders(None),
+            Command::CopyFolderFromComputer if self.searchable() => {
+                self.choose_folders(Some(self.files.path.clone()))
+            }
             Command::FindPhone => match self.connected() {
                 Some(id) => {
                     let name = self.device().map(|d| d.name.clone()).unwrap_or_default();
@@ -903,16 +1234,19 @@ impl App {
                 None => Task::none(),
             },
             Command::Quit => cosmic::task::message(Message::Quit),
-            Command::CopyToComputer if files => self.copy_to_computer(),
-            Command::Preview if files => match self.preview_target() {
+            Command::CopyToComputer if listed => self.copy_to_computer(),
+            Command::Preview if listed => match self.preview_target() {
                 Some(i) => self.look(i),
                 None => Task::none(),
             },
-            Command::SelectAll if files => {
+            Command::SelectAll if listed => {
                 self.files.select_all();
                 Task::none()
             }
-            Command::Delete if files => self.ask_delete(),
+            Command::Delete if listed => self.ask_delete(),
+            Command::Search => self.open_search(),
+            Command::Rename if listed => self.ask_rename(),
+            Command::NewFolder if files => self.ask_new_folder(),
             Command::Sidebar => {
                 self.sidebar_open = !self.sidebar_open;
                 Task::none()
@@ -932,7 +1266,7 @@ impl App {
             Command::Settings => self.toggle(Drawer::Settings),
             Command::Shortcuts => self.toggle(Drawer::Shortcuts),
             Command::About => self.toggle(Drawer::About),
-            Command::Open if files => match self.files.cursor {
+            Command::Open if listed => match self.files.cursor {
                 Some(i) if self.files.entries.get(i).is_some_and(|e| e.folder) => {
                     match self.files.child(i) {
                         Some(path) => self.list_folder(path),
@@ -968,7 +1302,7 @@ impl App {
                 });
                 Task::none()
             }
-            Command::Pick if files => {
+            Command::Pick if listed => {
                 if let Some(i) = self.files.cursor {
                     self.files.click(i, true, false);
                 }
@@ -982,6 +1316,7 @@ impl App {
         self.drawer = (self.drawer != Some(drawer)).then_some(drawer);
         if self.drawer == Some(Drawer::Settings) {
             self.in_panel = crate::panel::shown();
+            self.in_files = crate::send::files_menu().map(|menu| menu.state());
             return Task::batch([self.fetch_download_dir(), self.load_phone()]);
         }
         Task::none()
@@ -1013,6 +1348,14 @@ async fn show_in_files(file: &Path) {
     }
 }
 
+pub fn scroll_overview_top() -> Task<Message> {
+    let top = AbsoluteOffset {
+        x: Some(0.0),
+        y: Some(0.0),
+    };
+    operation::scroll_to(crate::app::OVERVIEW.clone(), top)
+}
+
 /// Scrolls the list of files to `y`.
 pub fn scroll_files(y: f32) -> Task<Message> {
     operation::scroll_to(
@@ -1022,6 +1365,26 @@ pub fn scroll_files(y: f32) -> Task<Message> {
             y: Some(y),
         },
     )
+}
+
+/// The folders the person picks to send; none when the chooser is closed.
+async fn chosen_folders() -> Vec<PathBuf> {
+    use cosmic::dialog::file_chooser;
+    let chosen = file_chooser::open::Dialog::new()
+        .title(fl!("choose-files-title"))
+        .open_folders()
+        .await;
+    match chosen {
+        Ok(chosen) => chosen
+            .urls()
+            .iter()
+            .filter_map(|u| u.to_file_path().ok())
+            .collect(),
+        Err(e) => {
+            cosmic_ext_log::debug!("none-chosen", "No folders were chosen: {e}");
+            Vec::new()
+        }
+    }
 }
 
 /// The files the person picks to send; none when the chooser is closed.

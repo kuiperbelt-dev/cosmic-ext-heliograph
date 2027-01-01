@@ -3,7 +3,7 @@
 use crate::{APP_ID, APP_NAME, fl, gallery};
 use cosmic::iced::futures::StreamExt;
 use heliograph_core::clipboard::Clipboard;
-use heliograph_core::{Core, Event, share};
+use heliograph_core::{Core, Event, Notification, share};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,6 +36,11 @@ trait Notifications {
         hints: HashMap<&str, zbus::zvariant::Value<'_>>,
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
+
+    fn close_notification(&self, id: u32) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    fn notification_closed(&self, id: u32, reason: u32) -> zbus::Result<()>;
 
     #[zbus(signal)]
     fn action_invoked(&self, id: u32, action: String) -> zbus::Result<()>;
@@ -85,6 +90,43 @@ struct Files {
     last: Instant,
 }
 
+/// The popup of one of the phone's notifications.
+struct Popup {
+    notification: u32,
+    open: bool,
+}
+
+/// The longest side of the picture in a popup.
+const ICON: u32 = 96;
+
+/// The phone's icon as the pixels a notification carries.
+fn pixels(png: &[u8]) -> Option<zbus::zvariant::Value<'static>> {
+    let picture = gallery::decode_bytes(png, 4 * 1024 * 1024, None)?;
+    let small = picture.thumbnail(ICON, ICON).into_rgba8();
+    let (w, h) = small.dimensions();
+    let (w, h) = (i32::try_from(w).ok()?, i32::try_from(h).ok()?);
+    let data = (w, h, w * 4, true, 8, 4, small.into_raw());
+    Some(zbus::zvariant::Value::from(data))
+}
+
+/// The title and body of a popup for one of the phone's notifications.
+fn phone_text(n: &Notification, phone: &str, text: bool) -> (String, String) {
+    if !text {
+        return (n.app.clone(), String::new());
+    }
+    let title = if n.title.is_empty() {
+        n.app.clone()
+    } else {
+        n.title.clone()
+    };
+    let from = fl!("notification-from", app = n.app.as_str(), phone = phone);
+    let mut body = plain(&from);
+    if !n.text.is_empty() {
+        body = format!("{body}\n{}", plain(&n.text));
+    }
+    (title, body)
+}
+
 /// The body is read as markup.
 fn plain(text: &str) -> String {
     let mut short: String = text.chars().take(SHOWN).collect();
@@ -102,6 +144,8 @@ struct Shower<'a> {
     shown: VecDeque<(u32, Shared)>,
     files: Option<Files>,
     unsent: Option<Files>,
+    /// By the phone's id and the notification's number.
+    popups: HashMap<(String, u64), Popup>,
 }
 
 impl Shower<'_> {
@@ -139,6 +183,71 @@ impl Shower<'_> {
                 cosmic_ext_log::debug!("notification-failed", "Its reason: {e}");
                 0
             }
+        }
+    }
+
+    /// Raises or replaces the popup of one of the phone's notifications. Without `alert` only
+    /// one that is still open is replaced.
+    async fn phone(&mut self, core: &Core, id: &str, number: u64, phone: &str, alert: bool) {
+        let key = (id.to_string(), number);
+        let before = self.popups.get(&key);
+        let open = before.filter(|p| p.open).map(|p| p.notification);
+        if open.is_none() && !alert {
+            return;
+        }
+        let (Some(n), Ok(settings)) = (
+            core.notification(id, number),
+            core.notification_settings(id),
+        ) else {
+            return;
+        };
+        if open.is_none() {
+            self.close(&key).await;
+        }
+        let (title, body) = phone_text(&n, phone, settings.text);
+        let open_label = fl!("open");
+        let actions = ["default", open_label.as_str()];
+        let mut hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::from([
+            ("desktop-entry", APP_ID.into()),
+            ("suppress-sound", true.into()),
+            // KDE Connect on this computer does not send a notification with this back to a phone.
+            ("x-kdeconnect-source-device", phone.to_string().into()),
+        ]);
+        // A contact's face says who wrote, so it goes with the text.
+        let icon = core
+            .notification_icon(id, &n.icon)
+            .filter(|_| settings.text);
+        if let Some(icon) = icon.and_then(|png| pixels(&png)) {
+            hints.insert("image-data", icon);
+        }
+        let replaces = open.unwrap_or(0);
+        let sent = self
+            .bus
+            .notify(
+                APP_NAME, replaces, APP_ID, &title, &body, &actions, hints, -1,
+            )
+            .await;
+        match sent {
+            Ok(notification) => {
+                let popup = Popup {
+                    notification,
+                    open: true,
+                };
+                self.popups.insert(key, popup);
+            }
+            Err(_) => {
+                cosmic_ext_log::warning!(
+                    "notification-failed",
+                    "A notification could not be shown"
+                );
+            }
+        }
+    }
+
+    async fn close(&mut self, key: &(String, u64)) {
+        if let Some(popup) = self.popups.remove(key) {
+            // One that is gone already is no error worth telling.
+            let _ = self.bus.close_notification(popup.notification).await;
         }
     }
 
@@ -217,6 +326,22 @@ impl Shower<'_> {
     }
 }
 
+/// One notification without buttons.
+pub async fn tell(bus: &zbus::Connection, title: &str, body: &str) {
+    let hints = HashMap::from([("desktop-entry", APP_ID.into())]);
+    let body = plain(body);
+    let sent = match NotificationsProxy::new(bus).await {
+        Ok(bus) => {
+            bus.notify(APP_NAME, 0, APP_ID, title, &body, &[], hints, -1)
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    if sent.is_err() {
+        cosmic_ext_log::warning!("notification-failed", "A notification could not be shown");
+    }
+}
+
 /// Starts the window; one that is open already comes forward.
 fn open_window() {
     let started = std::env::current_exe().and_then(|exe| {
@@ -253,11 +378,15 @@ pub async fn run(core: Core, bus: zbus::Connection, clipboard: Option<Arc<dyn Cl
     let Ok(mut pressed) = bus.receive_action_invoked().await else {
         return;
     };
+    let Ok(mut closed) = bus.receive_notification_closed().await else {
+        return;
+    };
     let mut shower = Shower {
         bus,
         shown: VecDeque::new(),
         files: None,
         unsent: None,
+        popups: HashMap::new(),
     };
     // The notification about a pair request, which the next one takes the place of.
     let mut asked = 0;
@@ -286,6 +415,10 @@ pub async fn run(core: Core, bus: zbus::Connection, clipboard: Option<Arc<dyn Cl
                         shower.unsent(&name(&id), &reason).await;
                     }
                 }
+                Ok(Event::NotificationPopup { id, number, alert }) => {
+                    shower.phone(&core, &id, number, &name(&id), alert).await;
+                }
+                Ok(Event::NotificationGone { id, number }) => shower.close(&(id, number)).await,
                 Ok(Event::PairRequested { id, .. }) => {
                     if !window_open().await {
                         let title = fl!("wants-to-pair", name = name(&id));
@@ -313,8 +446,20 @@ pub async fn run(core: Core, bus: zbus::Connection, clipboard: Option<Arc<dyn Cl
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return,
             },
+            Some(signal) = closed.next() => {
+                let Ok(args) = signal.args() else { continue };
+                for popup in shower.popups.values_mut().filter(|p| p.notification == args.id) {
+                    popup.open = false;
+                }
+            }
             Some(signal) = pressed.next() => {
                 let Ok(args) = signal.args() else { continue };
+                let clicked = shower.popups.iter().find(|(_, p)| p.notification == args.id);
+                if let Some(((id, number), _)) = clicked {
+                    core.show_notification(id, *number);
+                    open_window();
+                    continue;
+                }
                 let Some((_, shared)) = shower.shown.iter().find(|(id, _)| *id == args.id) else {
                     continue;
                 };

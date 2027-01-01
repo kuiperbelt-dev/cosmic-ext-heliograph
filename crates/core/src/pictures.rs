@@ -291,7 +291,7 @@ pub(crate) async fn copy(
         .map_err(disk)?;
     f.sync_all().map_err(disk)?;
     dest.ready()?;
-    place(&part, &month, &e.name, 0..1000, true).map_err(disk)?;
+    place(&part, &month, &e.name, true).map_err(disk)?;
     Ok((hash, true))
 }
 
@@ -314,17 +314,16 @@ fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-/// Renames the finished file to its name, or the name with the first free of `numbers`, never over
+/// Renames the finished file to its name, or the first free numbered one, never over
 /// a file. With `same_stands`, a file with the same content that is already there stands for it.
 /// Returns where the file is.
 pub(crate) fn place(
     part: &Path,
     folder: &Path,
     name: &str,
-    numbers: impl Iterator<Item = u32>,
     same_stands: bool,
 ) -> io::Result<PathBuf> {
-    for n in numbers {
+    for n in crate::share::numbers() {
         let target = folder.join(crate::share::numbered(name, n));
         // Creating the name first makes it ours; the rename then replaces only our empty file.
         match OpenOptions::new()
@@ -363,7 +362,7 @@ mod tests {
         let part = d.path().join("p");
         fs::write(d.path().join("a.jpg"), "one").unwrap();
         fs::write(&part, "two").unwrap();
-        place(&part, d.path(), "a.jpg", 0..1000, true).unwrap();
+        place(&part, d.path(), "a.jpg", true).unwrap();
         assert_eq!(fs::read_to_string(d.path().join("a.jpg")).unwrap(), "one");
         assert_eq!(
             fs::read_to_string(d.path().join("a (1).jpg")).unwrap(),
@@ -371,12 +370,12 @@ mod tests {
         );
         // The same content again adds no third file.
         fs::write(&part, "two").unwrap();
-        place(&part, d.path(), "a.jpg", 0..1000, true).unwrap();
+        place(&part, d.path(), "a.jpg", true).unwrap();
         assert!(!part.exists() && !d.path().join("a (2).jpg").exists());
         // Nor is a link at the name followed.
         std::os::unix::fs::symlink(d.path().join("outside"), d.path().join("b.jpg")).unwrap();
         fs::write(&part, "three").unwrap();
-        place(&part, d.path(), "b.jpg", 0..1000, true).unwrap();
+        place(&part, d.path(), "b.jpg", true).unwrap();
         assert!(!d.path().join("outside").exists());
         assert_eq!(
             fs::read_to_string(d.path().join("b (1).jpg")).unwrap(),

@@ -355,3 +355,26 @@ async fn nobody_takes_the_place_of_the_phone_while_the_code_is_compared() {
     desktop.core.accept_pair(&pid, &code).unwrap();
     wait_state(&phone.core, &did, PairState::Paired, true).await;
 }
+
+#[tokio::test]
+async fn a_silent_address_under_the_phones_id_does_not_hold_off_the_real_phone() {
+    let desktop = peer("Desk", "desktop").await;
+    let phone = peer("Phone", "phone").await;
+    // Takes the connection and never says a word.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let fake = Packet::identity(phone.core.device_id(), "Phone", "phone", port, &[], &[]);
+    tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .send_to(&fake.to_line(), desktop.core.udp_addr().unwrap())
+        .await
+        .unwrap();
+    // The desktop is now waiting on the silent address.
+    let _held = tokio::time::timeout(Duration::from_secs(5), silent.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    // The real phone announces itself once, and is connected to.
+    meet(&desktop, &phone).await;
+}

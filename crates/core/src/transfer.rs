@@ -90,10 +90,36 @@ impl Core {
         }
     }
 
-    fn link_remote(&self, id: &str) -> Option<(IpAddr, Vec<u8>)> {
+    pub(crate) fn link_remote(&self, id: &str) -> Option<(IpAddr, Vec<u8>)> {
         let st = self.lock();
         let l = st.devices.get(id)?.link.as_ref()?;
         Some((l.remote, l.peer_cert.clone()))
+    }
+
+    /// The connection a phone's payload is read from.
+    pub(crate) async fn payload_from(
+        &self,
+        id: &str,
+        remote: IpAddr,
+        port: u16,
+        cert: Vec<u8>,
+    ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let v = PinVerifier::new(Pin::Cert(cert), Some(id.to_string()));
+        let cfg = tls::client_config(&self.inner.identity, v).map_err(io::Error::other)?;
+        let tcp = tokio::time::timeout(
+            CONNECT_WAIT,
+            TcpStream::connect(SocketAddr::new(remote, port)),
+        )
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+        crate::net::tune(&tcp);
+        let tls = tokio::time::timeout(
+            CONNECT_WAIT,
+            TlsConnector::from(cfg).connect(tls::server_name(), tcp),
+        )
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+        Ok(tls)
     }
 
     async fn download(
@@ -105,21 +131,7 @@ impl Core {
         name: &str,
         cert: Vec<u8>,
     ) -> io::Result<std::path::PathBuf> {
-        let v = PinVerifier::new(Pin::Cert(cert), Some(id.to_string()));
-        let cfg = tls::client_config(&self.inner.identity, v).map_err(io::Error::other)?;
-        let tcp = tokio::time::timeout(
-            CONNECT_WAIT,
-            TcpStream::connect(SocketAddr::new(remote, port)),
-        )
-        .await
-        .map_err(|_| io::ErrorKind::TimedOut)??;
-        crate::net::tune(&tcp);
-        let mut tls = tokio::time::timeout(
-            CONNECT_WAIT,
-            TlsConnector::from(cfg).connect(tls::server_name(), tcp),
-        )
-        .await
-        .map_err(|_| io::ErrorKind::TimedOut)??;
+        let mut tls = self.payload_from(id, remote, port, cert).await?;
         let folder = self.download_dir();
         let (dir, name) = (folder.clone(), name.to_string());
         tokio::task::spawn_blocking(move || {
@@ -155,12 +167,10 @@ impl Core {
         let placed = match result {
             Ok(()) => {
                 let part = part.clone();
-                tokio::task::spawn_blocking(move || {
-                    pictures::place(&part, &folder, &name, share::numbers(), false)
-                })
-                .await
-                .map_err(io::Error::other)
-                .flatten()
+                tokio::task::spawn_blocking(move || pictures::place(&part, &folder, &name, false))
+                    .await
+                    .map_err(io::Error::other)
+                    .flatten()
             }
             Err(e) => Err(e),
         };

@@ -5,12 +5,13 @@ pub mod dialog;
 pub mod drag;
 pub mod files;
 pub mod help;
+pub mod notes;
 pub mod overview;
 pub mod phone;
 pub mod settings;
 pub mod sidebar;
 
-use crate::app::{App, Daemon, Message, NARROW, Page, SIDEBAR_W, View};
+use crate::app::{App, Daemon, Message, NARROW, Page, SEARCH_FIELD, SIDEBAR_W, View};
 use crate::files::Column;
 use crate::fl;
 use crate::keys::Command;
@@ -18,7 +19,7 @@ use cosmic::iced::{Alignment, Background, Color, Length};
 use cosmic::widget::menu::{Item, ItemHeight, ItemWidth};
 use cosmic::widget::{self, column, container, icon, row, text};
 use cosmic::{Element, Theme, theme};
-use cosmic_ext_parts::{drawer, empty, named};
+use cosmic_ext_parts::{drawer, empty, named, search};
 
 const MENU_W: u16 = 280;
 /// The width the sidebar and the page need beside an open drawer.
@@ -41,21 +42,35 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     let check = |command: Command, on: bool| Item::CheckBox(command.words(), None, on, command);
     let phone = app.device();
     let reachable = phone.is_some_and(|d| d.reachable);
+    // Folders go over the phone's file server only.
+    let takes_folders = reachable && phone.is_some_and(|d| d.serves_files);
     let files = phone.is_some() && app.view_open() == View::Files;
-    let chosen = files && reachable && !app.files.selected.is_empty();
+    let listed = app.listing_shown();
+    let chosen = listed && reachable && !app.files.selected.is_empty();
     let file = vec![
         item(Command::AddPhone, true),
+        item(Command::NewFolder, reachable && app.searchable()),
         item(Command::SendFiles, reachable),
+        item(Command::SendFolder, takes_folders),
+        item(
+            Command::CopyFolderFromComputer,
+            takes_folders && app.searchable(),
+        ),
         item(Command::FindPhone, reachable),
         Item::Divider,
         item(Command::Quit, true),
     ];
     let edit = vec![
-        item(Command::SelectAll, files && !app.files.entries.is_empty()),
+        item(Command::SelectAll, listed && !app.files.entries.is_empty()),
+        item(Command::Search, app.searchable()),
         Item::Divider,
-        item(Command::Preview, files && app.preview_target().is_some()),
+        item(Command::Preview, listed && app.preview_target().is_some()),
         item(Command::CopyToComputer, chosen && !app.copying()),
-        item(Command::Delete, app.files.can_delete()),
+        item(
+            Command::Rename,
+            listed && reachable && app.files.renamable().is_some(),
+        ),
+        item(Command::Delete, listed && app.can_delete()),
     ];
     let layout = |command: Command, on: bool| {
         if files {
@@ -112,6 +127,42 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
             ),
     ));
     v
+}
+
+/// The search box, which stands in the middle of the header where there is room.
+pub fn search_field<'a>(app: &'a App) -> Element<'a, Message> {
+    let form = app.search_form();
+    let query = app.files.query.as_str();
+    // Built here as the shared box takes no Enter.
+    let field = widget::search_input(fl!("search-placeholder"), query)
+        .id(SEARCH_FIELD.clone())
+        .on_input(Message::Search)
+        .on_submit(|_| Message::SearchSubmit)
+        .width(match form {
+            search::Form::Header(w) => Length::Fixed(w),
+            _ => Length::Fill,
+        });
+    named::alone(if query.is_empty() && form != search::Form::Line {
+        field
+    } else {
+        field.on_clear(Message::SearchClear)
+    })
+}
+
+pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
+    match app.search_form() {
+        search::Form::Header(_) if app.searchable() => vec![search_field(app)],
+        _ => Vec::new(),
+    }
+}
+
+/// The magnifier of a narrow window.
+pub fn header_end(app: &App) -> Vec<Element<'_, Message>> {
+    if !app.searchable() || matches!(app.search_form(), search::Form::Header(_)) {
+        return Vec::new();
+    }
+    let tip = fl!("search-tooltip");
+    vec![search::magnifier(tip, Message::OpenSearch)]
 }
 
 pub fn content(app: &App) -> Element<'_, Message> {
@@ -238,6 +289,16 @@ pub fn tile<'a, M: 'static>(
         .into()
 }
 
+/// A tile as [`tile`] draws it, for an icon that is not the desktop's.
+pub fn tile_of<'a, M: 'static>(handle: icon::Handle, size: f32, glyph: u16) -> Element<'a, M> {
+    let radius = theme::active().cosmic().radius_xl()[0].min(size / 2.0);
+    container(icon::icon(handle).size(glyph))
+        .center_x(Length::Fixed(size))
+        .center_y(Length::Fixed(size))
+        .class(round(radius, false))
+        .into()
+}
+
 /// The desktop's icons have no bell.
 pub fn bell() -> icon::Handle {
     let mut handle = icon::from_svg_bytes(include_bytes!("../../res/bell-symbolic.svg").as_slice());
@@ -265,6 +326,8 @@ pub fn line<'a>(t: widget::Text<'a, Theme>) -> widget::Text<'a, Theme> {
 pub fn copy_row<'a>(t: &crate::model::Transfer) -> Element<'a, Message> {
     let done = (t.total > 0).then(|| (t.done as f64 / t.total as f64) as f32);
     let words = match t.files {
+        _ if t.delete && t.total == 0 => fl!("deleting"),
+        _ if t.delete => fl!("deleting-count", at = t.done, total = t.total),
         (at, total) if total > 1 => fl!("copying-count", at = at, total = total),
         _ => fl!("copying-from-phone", name = t.name.clone()),
     };
@@ -274,8 +337,16 @@ pub fn copy_row<'a>(t: &crate::model::Transfer) -> Element<'a, Message> {
 /// The one row of the files on their way to the phone with this id.
 pub fn send_row<'a>(app: &App, id: &str) -> Option<Element<'a, Message>> {
     let batch = app.sending.get(id).filter(|b| !b.canceled)?;
+    // A folder on its own counts the files in it.
+    let inside = app
+        .transfers
+        .iter()
+        .find(|t| batch.numbers.contains(&t.number) && t.files.1 > 1);
     let words = match batch.total {
-        1 => fl!("sending", name = batch.first.clone()),
+        1 => match inside {
+            Some(t) => fl!("sending-count", at = t.files.0, total = t.files.1),
+            None => fl!("sending", name = batch.first.clone()),
+        },
         total => fl!("sending-count", at = batch.at(), total = total),
     };
     let done = batch.progress(&app.transfers);

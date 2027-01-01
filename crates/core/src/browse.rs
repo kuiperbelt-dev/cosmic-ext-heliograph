@@ -1,6 +1,7 @@
-//! The phone's files, for someone who looks through them: listing a folder, copying chosen files
-//! and folders here, and deleting chosen ones on the phone. Deleting cannot be undone, so only the
-//! entries named are removed, each only as it was when listed.
+//! The phone's files, for someone who looks through them: listing a folder, copying chosen files and
+//! folders here, and deleting, renaming and making folders on the phone. Deleting cannot be undone,
+//! so only the entries named are removed, each only as it was when listed. Nothing that is there is
+//! replaced by a new name.
 //!
 //! A path on the phone is only used when it is one of the storage roots the phone offers, or below
 //! one. Names from the phone are not trusted: only plain names are used, a copy goes into folders
@@ -8,7 +9,7 @@
 
 use crate::core::{Core, CoreError, Event};
 use crate::pictures;
-use crate::send::{PROGRESS_EVERY, Transfer};
+use crate::send::{self, PROGRESS_EVERY, Transfer};
 use crate::sftp::{Cause, Item, PhoneFiles};
 use crate::share;
 use futures_util::stream::StreamExt;
@@ -23,8 +24,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 /// The connection kept for looking through the files is closed this long after its last use.
 const IDLE: Duration = Duration::from_secs(30);
 /// The most folders deep, and the most files and folders, that one copy takes.
-const DEPTH: usize = 32;
-const ITEMS: usize = 100_000;
+pub(crate) const DEPTH: usize = 32;
+pub(crate) const ITEMS: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhoneItem {
@@ -158,9 +159,8 @@ pub(crate) fn is_camera(roots: &[String], dir: &str) -> bool {
 pub(crate) fn code(cause: Cause) -> &'static str {
     match cause {
         "phone-refused" | "no-answer" | "wrong-host-key" | "outside" | "denied" | "disk-full"
-        | "disk" | "too-many" | "canceled" | "protected" | "changed" | "not-empty" | "bad-name" => {
-            cause
-        }
+        | "disk" | "too-many" | "canceled" | "protected" | "changed" | "not-empty" | "bad-name"
+        | "exists" => cause,
         "no-such-file" => "not-found",
         "disk-denied" => "folder-denied",
         "server-error" => "server",
@@ -333,6 +333,9 @@ impl Core {
     /// it was listed stays, and so do the storage roots, their standard folders and what is in
     /// `Android`. A folder with something in it is deleted only with `contents`. An error, one of
     /// the codes, means nothing was deleted.
+    ///
+    /// It is one of `Transfers` meanwhile, with `FileProgress` counting files and folders, and
+    /// `cancel_send` stops it: what is not deleted by then is kept as `canceled`.
     pub async fn delete_from_phone(
         &self,
         id: &str,
@@ -340,29 +343,14 @@ impl Core {
         contents: bool,
     ) -> Result<Deleted, CoreError> {
         self.phone_in_reach(id)?;
-        let (files, roots) = self.open_phone_files(id).await.map_err(|cause| {
+        let t = self.start_transfer(id, String::new(), false, String::new());
+        t.mark_delete();
+        let done = t.delete(entries, contents).await;
+        t.ended();
+        let done = done.map_err(|cause| {
             cosmic_ext_log::error!("delete-failed", "Deleting on the phone failed: {cause}");
             CoreError(code(cause).to_string())
         })?;
-        let mut done = Deleted::default();
-        // All are compared before any is deleted: deleting changes the time of the folder around.
-        let mut checked = vec![];
-        for entry in entries {
-            match check_delete(&files, &roots, &entry, contents).await {
-                Ok(passed) => checked.push(passed),
-                Err(cause) => done.kept.push((entry.path, code(cause).to_string())),
-            }
-        }
-        let mut broken = false;
-        for (path, folder) in checked {
-            broken = broken
-                || delete_tree(&files, path.clone(), folder, 0, &mut done)
-                    .await
-                    .is_err();
-            if broken {
-                done.kept.push((path, "connection".to_string()));
-            }
-        }
         cosmic_ext_log::info!(
             "deleted",
             "Deleted on the phone: {}, kept: {}",
@@ -370,6 +358,80 @@ impl Core {
             done.kept.len()
         );
         Ok(done)
+    }
+
+    /// Renames a file or folder of a paired phone within its folder. A name that is taken, also in
+    /// another case, is refused, and the phone's own folders keep theirs. An error is one of the
+    /// codes listed in docs/DESIGN.md.
+    pub async fn rename_on_phone(&self, id: &str, path: &str, name: &str) -> Result<(), CoreError> {
+        self.phone_in_reach(id)?;
+        self.rename_once(id, path, name).await.map_err(|cause| {
+            cosmic_ext_log::error!("rename-failed", "Renaming on the phone failed: {cause}");
+            CoreError(code(cause).to_string())
+        })
+    }
+
+    async fn rename_once(&self, id: &str, path: &str, name: &str) -> Result<(), Cause> {
+        let name = new_name(name)?;
+        let (files, roots) = self.open_phone_files(id).await?;
+        let path = within(&roots, path).ok_or("outside")?;
+        if !deletable(&roots, &path) {
+            return Err("protected");
+        }
+        no_link_on_the_way(&files, &roots, &path).await?;
+        files.lstat(&path).await?;
+        let (parent, old) = path.rsplit_once('/').ok_or("outside")?;
+        if old == name {
+            return Ok(());
+        }
+        free(&files, parent, name, Some(old)).await?;
+        let to = format!("{parent}/{name}");
+        if old.to_lowercase() != name.to_lowercase() {
+            return files.rename(&path, &to).await;
+        }
+        // To a storage that does not tell the two apart, the new name is taken by the file itself.
+        // A name in sight, so that a file left there by a lost connection is found. The server
+        // refuses a taken one, so an earlier such file stays.
+        let taken = files.names(parent).await?.ok_or("no-such-file")?;
+        let taken = taken.iter().map(|n| n.to_lowercase()).collect();
+        let aside = send::free_name(&format!("(renaming) {old}"), &taken)?;
+        let aside = format!("{parent}/{aside}");
+        files.rename(&path, &aside).await?;
+        let renamed = files.rename(&aside, &to).await;
+        if renamed.is_err() {
+            files.rename(&aside, &path).await?;
+        }
+        renamed
+    }
+
+    /// Makes a folder in a folder of a paired phone. A name that is taken is refused. An error is
+    /// one of the codes listed in docs/DESIGN.md.
+    pub async fn new_phone_folder(
+        &self,
+        id: &str,
+        folder: &str,
+        name: &str,
+    ) -> Result<(), CoreError> {
+        self.phone_in_reach(id)?;
+        self.new_folder_once(id, folder, name)
+            .await
+            .map_err(|cause| {
+                cosmic_ext_log::error!(
+                    "new-folder-failed",
+                    "Making a folder on the phone failed: {cause}"
+                );
+                CoreError(code(cause).to_string())
+            })
+    }
+
+    async fn new_folder_once(&self, id: &str, folder: &str, name: &str) -> Result<(), Cause> {
+        let name = new_name(name)?;
+        let (files, roots) = self.open_phone_files(id).await?;
+        let folder = within(&roots, folder).ok_or("outside")?;
+        let new = format!("{folder}/{name}");
+        no_link_on_the_way(&files, &roots, &new).await?;
+        free(&files, &folder, name, None).await?;
+        files.mkdir(&new).await
     }
 
     /// Starts copying files and folders of a paired phone into `folder`, the download folder when
@@ -415,18 +477,9 @@ impl Core {
     }
 }
 
-/// An entry that passed the checks: its path and whether it is a folder.
-async fn check_delete(
-    files: &PhoneFiles,
-    roots: &[String],
-    entry: &PhoneDelete,
-    contents: bool,
-) -> Result<(String, bool), Cause> {
-    let path = within(roots, &entry.path).ok_or("outside")?;
-    if !deletable(roots, &path) {
-        return Err("protected");
-    }
-    // A link among the folders on the way would lead the delete somewhere else.
+/// The folders between a storage's root and `path` are real ones: a link among them would lead a
+/// change somewhere else.
+async fn no_link_on_the_way(files: &PhoneFiles, roots: &[String], path: &str) -> Result<(), Cause> {
     let root = roots
         .iter()
         .map(|r| r.trim_end_matches('/'))
@@ -439,6 +492,43 @@ async fn check_delete(
             return Err("outside");
         }
     }
+    Ok(())
+}
+
+/// A name that a file or folder can be given.
+fn new_name(name: &str) -> Result<&str, Cause> {
+    share::plain_file_name(name)
+        .filter(|n| !n.trim().is_empty())
+        .ok_or("bad-name")
+}
+
+/// Nothing in `folder` but `own` has `name`, in any case.
+async fn free(
+    files: &PhoneFiles,
+    folder: &str,
+    name: &str,
+    own: Option<&str>,
+) -> Result<(), Cause> {
+    let names = files.names(folder).await?.ok_or("no-such-file")?;
+    let name = name.to_lowercase();
+    let taken = names
+        .iter()
+        .any(|n| Some(n.as_str()) != own && n.to_lowercase() == name);
+    if taken { Err("exists") } else { Ok(()) }
+}
+
+/// An entry that passed the checks: its path and whether it is a folder.
+async fn check_delete(
+    files: &PhoneFiles,
+    roots: &[String],
+    entry: &PhoneDelete,
+    contents: bool,
+) -> Result<(String, bool), Cause> {
+    let path = within(roots, &entry.path).ok_or("outside")?;
+    if !deletable(roots, &path) {
+        return Err("protected");
+    }
+    no_link_on_the_way(files, roots, &path).await?;
     let now = files.lstat(&path).await?;
     let folder = now.file_type().is_dir();
     let size = if folder { 0 } else { now.size.unwrap_or(0) };
@@ -454,68 +544,112 @@ async fn check_delete(
     Ok((path, folder))
 }
 
-/// Deletes `path`, with what is in it when it is a folder. A link is removed itself and never
-/// followed. Says whether `path` is gone, and notes each path in `done`. An error is a broken
-/// connection.
-async fn delete_tree(
-    files: &PhoneFiles,
-    path: String,
-    folder: bool,
-    depth: usize,
-    done: &mut Deleted,
-) -> Result<bool, Cause> {
-    let removed = if folder {
-        remove_folder(files, &path, depth, done).await
-    } else {
-        files.remove(&path).await
-    };
-    match removed {
-        Ok(()) => {
-            done.deleted.push(path);
-            Ok(true)
+/// A deletion under way.
+struct Removing<'a> {
+    files: &'a PhoneFiles,
+    t: &'a Transfer,
+    done: Deleted,
+    /// Files and folders counted before the first is deleted.
+    total: u64,
+    told: Instant,
+}
+
+impl Removing<'_> {
+    /// Deletes `path`, with what is in it when it is a folder. A link is removed itself and never
+    /// followed. Says whether `path` is gone, and notes each path in `done`. An error, a broken
+    /// connection or a cancel, ends the deleting.
+    async fn tree(&mut self, path: String, folder: bool, depth: usize) -> Result<bool, Cause> {
+        if self.t.canceled() {
+            return Err("canceled");
         }
-        Err(cause) => keep(done, path, cause),
+        let removed = if folder {
+            self.folder(&path, depth).await
+        } else {
+            self.files.remove(&path).await
+        };
+        match removed {
+            Ok(()) => {
+                self.done.deleted.push(path);
+                if self.told.elapsed() >= PROGRESS_EVERY {
+                    self.told = Instant::now();
+                    let gone = self.done.deleted.len() as u64;
+                    self.t.progress(gone, self.total.max(gone));
+                }
+                Ok(true)
+            }
+            Err(cause) => self.keep(path, cause),
+        }
+    }
+
+    async fn folder(&mut self, path: &str, depth: usize) -> Result<(), Cause> {
+        let mut emptied = true;
+        for name in self.files.names(path).await?.unwrap_or_default() {
+            if matches!(name.as_str(), "." | "..") {
+                continue;
+            }
+            if self.t.canceled() {
+                return Err("canceled");
+            }
+            let child = format!("{path}/{name}");
+            let kind = if share::plain_file_name(&name).is_none() {
+                Err("bad-name")
+            } else if depth >= DEPTH || self.done.deleted.len() >= ITEMS {
+                Err("too-many")
+            } else {
+                // Asked for each: a listing may describe a link by what it points at.
+                self.files
+                    .lstat(&child)
+                    .await
+                    .map(|a| a.file_type().is_dir())
+            };
+            emptied &= match kind {
+                Ok(folder) => Box::pin(self.tree(child, folder, depth + 1)).await?,
+                Err(cause) => self.keep(child, cause)?,
+            };
+        }
+        if !emptied {
+            return Err("not-empty");
+        }
+        self.files.remove_dir(path).await
+    }
+
+    /// Notes that `path` was not deleted. A broken connection ends the deleting instead.
+    fn keep(&mut self, path: String, cause: Cause) -> Result<bool, Cause> {
+        if matches!(code(cause), "connection" | "canceled") {
+            return Err(cause);
+        }
+        self.done.kept.push((path, code(cause).to_string()));
+        Ok(false)
     }
 }
 
-async fn remove_folder(
-    files: &PhoneFiles,
-    path: &str,
-    depth: usize,
-    done: &mut Deleted,
-) -> Result<(), Cause> {
-    let mut emptied = true;
-    for name in files.names(path).await?.unwrap_or_default() {
+/// How many files and folders `path` is, with what is in it: what the progress of deleting it
+/// counts up to. A link is one.
+async fn count(files: &PhoneFiles, t: &Transfer, path: &str, depth: usize, so_far: &mut u64) {
+    *so_far += 1;
+    let Ok(Some(entries)) = files.entries(path).await else {
+        return;
+    };
+    for (name, attrs) in entries {
         if matches!(name.as_str(), "." | "..") {
             continue;
         }
+        if t.canceled() || *so_far >= ITEMS as u64 {
+            return;
+        }
         let child = format!("{path}/{name}");
-        let kind = if share::plain_file_name(&name).is_none() {
-            Err("bad-name")
-        } else if depth >= DEPTH || done.deleted.len() >= ITEMS {
-            Err("too-many")
+        let folder = attrs.file_type().is_dir()
+            && depth < DEPTH
+            && files
+                .lstat(&child)
+                .await
+                .is_ok_and(|a| a.file_type().is_dir());
+        if folder {
+            Box::pin(count(files, t, &child, depth + 1, so_far)).await;
         } else {
-            // Asked for each: a listing may describe a link by what it points at.
-            files.lstat(&child).await.map(|a| a.file_type().is_dir())
-        };
-        emptied &= match kind {
-            Ok(folder) => Box::pin(delete_tree(files, child, folder, depth + 1, done)).await?,
-            Err(cause) => keep(done, child, cause)?,
-        };
+            *so_far += 1;
+        }
     }
-    if !emptied {
-        return Err("not-empty");
-    }
-    files.remove_dir(path).await
-}
-
-/// Notes that `path` was not deleted. A broken connection ends the deleting instead.
-fn keep(done: &mut Deleted, path: String, cause: Cause) -> Result<bool, Cause> {
-    if code(cause) == "connection" {
-        return Err(cause);
-    }
-    done.kept.push((path, code(cause).to_string()));
-    Ok(false)
 }
 
 /// Every file and folder below `chosen`, and it.
@@ -577,7 +711,7 @@ async fn plan(
     Ok(nodes)
 }
 
-/// A new folder in `dir`: `name`, or "name (2)" and so on. Never one that is there already.
+/// A new folder in `dir`: `name`, or "name (1)" and so on. Never one that is there already.
 fn new_folder(dir: &Path, name: &str) -> io::Result<PathBuf> {
     for n in share::numbers() {
         let path = dir.join(share::numbered(name, n));
@@ -591,6 +725,68 @@ fn new_folder(dir: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 impl Transfer {
+    async fn delete(&self, entries: Vec<PhoneDelete>, contents: bool) -> Result<Deleted, Cause> {
+        let mut stop = self.cancel.clone();
+        let opened = tokio::select! {
+            r = self.core.open_phone_files(&self.id) => Some(r?),
+            _ = stop.wait_for(|c| *c) => None,
+        };
+        let Some((files, roots)) = opened else {
+            let kept = entries
+                .into_iter()
+                .map(|e| (e.path, "canceled".to_string()))
+                .collect();
+            return Ok(Deleted {
+                kept,
+                ..Deleted::default()
+            });
+        };
+        let mut removing = Removing {
+            files: &files,
+            t: self,
+            done: Deleted::default(),
+            total: 0,
+            told: Instant::now(),
+        };
+        // All are compared before any is deleted: deleting changes the time of the folder around.
+        let mut checked = vec![];
+        for entry in entries {
+            // Comparing many takes long, so a cancel is seen here too.
+            if self.canceled() {
+                removing
+                    .done
+                    .kept
+                    .push((entry.path, "canceled".to_string()));
+                continue;
+            }
+            match check_delete(&files, &roots, &entry, contents).await {
+                Ok(passed) => checked.push(passed),
+                Err(cause) => removing
+                    .done
+                    .kept
+                    .push((entry.path, code(cause).to_string())),
+            }
+        }
+        for (path, folder) in &checked {
+            if *folder {
+                count(&files, self, path, 0, &mut removing.total).await;
+            } else {
+                removing.total += 1;
+            }
+        }
+        self.progress(0, removing.total);
+        let mut ended = None;
+        for (path, folder) in checked {
+            if ended.is_none() {
+                ended = removing.tree(path.clone(), folder, 0).await.err();
+            }
+            if let Some(cause) = ended {
+                removing.done.kept.push((path, code(cause).to_string()));
+            }
+        }
+        Ok(removing.done)
+    }
+
     async fn copy_here(self, paths: Vec<String>, dest: PathBuf, hidden: bool) {
         let mut tally = Tally::default();
         if let Err(cause) = self.copy_all(&paths, &dest, hidden, &mut tally).await {
@@ -755,8 +951,7 @@ impl Transfer {
             out.set_times(FileTimes::new().set_modified(time))
                 .map_err(pictures::disk)?;
             out.sync_all().map_err(pictures::disk)?;
-            pictures::place(&part, into, &node.item.name, share::numbers(), false)
-                .map_err(pictures::disk)
+            pictures::place(&part, into, &node.item.name, false).map_err(pictures::disk)
         }
         .await;
         if result.is_err() {

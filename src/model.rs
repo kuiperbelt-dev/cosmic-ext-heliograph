@@ -185,6 +185,8 @@ pub struct Transfer {
     pub files: (u32, u32),
     /// A file fetched only to look at, which has its own row.
     pub look: bool,
+    /// Deleting on the phone; `done` and `total` count files and folders.
+    pub delete: bool,
 }
 
 impl Transfer {
@@ -201,6 +203,7 @@ impl Transfer {
                 value(m, "files").unwrap_or(0),
             ),
             look: value(m, "look").unwrap_or(false),
+            delete: value(m, "delete").unwrap_or(false),
         })
     }
 }
@@ -234,6 +237,8 @@ pub struct PictureSettings {
     pub folder: String,
     /// The older pictures are being fetched.
     pub older: bool,
+    /// Whether to copy pictures has not been answered for this phone.
+    pub offer: bool,
 }
 
 impl PictureSettings {
@@ -242,6 +247,7 @@ impl PictureSettings {
             on: value(m, "on")?,
             folder: value(m, "folder")?,
             older: value(m, "older")?,
+            offer: value(m, "offer").unwrap_or(false),
         })
     }
 }
@@ -296,6 +302,60 @@ impl ClipboardSettings {
     }
 }
 
+/// One of the phone's notifications, as `Notifications` lists it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Note {
+    /// The daemon's number for it.
+    pub number: u64,
+    pub app: String,
+    pub title: String,
+    /// The name of a group conversation, empty for none.
+    pub group: String,
+    pub text: String,
+    pub time_ms: i64,
+    pub clearable: bool,
+    pub can_reply: bool,
+    pub answered: bool,
+    /// The name of its icon, empty for none.
+    pub icon: String,
+}
+
+impl Note {
+    pub fn from_dict(m: &Dict) -> Option<Note> {
+        Some(Note {
+            number: value(m, "n")?,
+            app: value(m, "app")?,
+            title: value(m, "title")?,
+            group: value(m, "group")?,
+            text: value(m, "text")?,
+            time_ms: value(m, "time")?,
+            clearable: value(m, "clearable")?,
+            can_reply: value(m, "can_reply")?,
+            answered: value(m, "answered")?,
+            icon: value(m, "icon").unwrap_or_default(),
+        })
+    }
+}
+
+/// What a phone's notifications do, as `NotificationSettings` gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteSettings {
+    pub show: bool,
+    pub text: bool,
+    /// The apps seen, by name, each with `popup`, `list` or `never`.
+    pub apps: Vec<(String, String)>,
+}
+
+impl NoteSettings {
+    pub fn from_dict(m: &Dict) -> Option<NoteSettings> {
+        Some(NoteSettings {
+            show: value(m, "show")?,
+            text: value(m, "text")?,
+            apps: value(m, "apps")?,
+        })
+    }
+}
+
 /// The files on their way to one phone, which have one row and one message at the end.
 #[derive(Debug, Default)]
 pub struct Batch {
@@ -309,6 +369,8 @@ pub struct Batch {
     /// The folders of the phone that were named; `None` is where a file's kind belongs.
     pub folders: Vec<Option<String>>,
     pub canceled: bool,
+    /// Entries of sent folders that did not go: links and special files.
+    pub left_out: u32,
     /// Why the last file failed, as a sentence.
     pub why: String,
     /// Made from the daemon's list of transfers, not from a drop or a choice here.

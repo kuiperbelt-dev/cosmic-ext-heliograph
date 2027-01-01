@@ -2,7 +2,7 @@
 Type=Application
 Name=Heliograph
 GenericName=Phone connection
-Comment=Your phone's photos, files and copied text on this computer
+Comment=Android phone companion
 Keywords=phone;android;samsung;photos;kde connect;clipboard;files;sync;find my phone;
 Exec=cosmic-ext-heliograph
 Icon=dev.kuiperbelt.Heliograph

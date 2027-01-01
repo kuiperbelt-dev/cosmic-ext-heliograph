@@ -6,7 +6,7 @@
   <project_license>AGPL-3.0-or-later</project_license>
 
   <name>Heliograph</name>
-  <summary>Your phone's photos, files and copied text on your computer</summary>
+  <summary>Android phone companion</summary>
 
   <developer id="dev.kuiperbelt">
     <name>Kuiperbelt</name>
@@ -19,9 +19,10 @@
     </p>
     <ul>
       <li>New photos and videos are copied to your computer automatically</li>
+      <li>Shows the phone's notifications, with replies to messages</li>
       <li>Copy text on one, paste it on the other</li>
-      <li>Send files and links to the phone, and share them from it</li>
-      <li>Look through the phone's files and copy or delete them</li>
+      <li>Send files, folders and links to the phone, and share them from it</li>
+      <li>Look through the phone's files and copy, rename or delete them</li>
       <li>Make the phone ring when you can't find it</li>
       <li>See its battery in the panel</li>
     </ul>
@@ -29,7 +30,7 @@
 
   <screenshots>
     <screenshot type="default">
-      <caption>The latest pictures and what was sent and received</caption>
+      <caption>The phone's notifications and latest pictures</caption>
       <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-heliograph/main/docs/images/overview.png</image>
     </screenshot>
     <screenshot>
@@ -58,8 +59,29 @@
   </provides>
 
   <releases>
-    <!-- Not released yet: the date is set when it is. -->
-    <release version="0.1.0" date="2026-12-30" type="development">
+    <release version="0.2.0" date="2027-01-01">
+      <description>
+        <ul>
+          <li>The phone's notifications appear on the computer. Allow notification access for KDE Connect on the phone first</li>
+          <li>The Overview and the panel icon list them, stacked by app. Reply to messages there, or clear notifications on the phone too</li>
+          <li>A click on a popup opens that message, ready for a reply</li>
+          <li>Choose for each app of the phone: popup, list only, or never. It's in Settings, or right-click a notification</li>
+          <li>Send files and folders from COSMIC Files: turn on "Send to phone in the file manager's menu" in Settings</li>
+          <li>Send whole folders to the phone: drop them on the window, or use the File menu</li>
+          <li>New command: cosmic-ext-heliograph send FILE</li>
+          <li>Search the phone's folder: press Ctrl+F or just type a name</li>
+          <li>Rename files and folders on the phone, and make new folders</li>
+          <li>While pictures are not copied, the Overview shows the five newest files in the phone's Download folder</li>
+          <li>A newly paired phone is asked once about copying pictures. Later the switch is in Settings</li>
+          <li>The tab "Files" is now "Phone files". Pictures in its grid show their date</li>
+          <li>Deleting many things on the phone shows how far it is and can be canceled</li>
+          <li>A file list that refreshes while you click or drag waits, so another file never takes the place of yours</li>
+          <li>A file or folder whose name is taken gets (1), then (2), instead of starting at (2)</li>
+          <li>A fake announcement in your phone's name no longer holds up the connection to the real phone</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-30">
       <description>
         <p>First version.</p>
       </description>

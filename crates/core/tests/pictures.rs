@@ -175,11 +175,11 @@ async fn a_picture_on_both_sides_is_not_copied_again_either_way() {
     fs::write(&sent, bytes(200_000, 2)).unwrap();
     rig.core.send_file(rig.id(), &sent).await.unwrap();
     rig.until_checked("the picture on the phone", |_, _| {
-        camera.join("trip (2).jpg").exists()
+        camera.join("trip (1).jpg").exists()
     })
     .await;
     assert_eq!(
-        fs::read(camera.join("trip (2).jpg")).unwrap(),
+        fs::read(camera.join("trip (1).jpg")).unwrap(),
         bytes(200_000, 2)
     );
     for _ in 0..3 {
@@ -193,7 +193,7 @@ async fn a_picture_on_both_sides_is_not_copied_again_either_way() {
     for _ in 0..3 {
         rig.checked().await;
     }
-    assert_eq!(names(&camera), ["trip (2).jpg", "trip.jpg"]);
+    assert_eq!(names(&camera), ["trip (1).jpg", "trip.jpg"]);
 
     // Renamed and dated anew here, it is still the one on the phone.
     let march = SystemTime::UNIX_EPOCH + Duration::from_secs(MARCH_2024);
@@ -208,7 +208,7 @@ async fn a_picture_on_both_sides_is_not_copied_again_either_way() {
     for _ in 0..3 {
         rig.checked().await;
     }
-    assert_eq!(names(&camera), ["trip (2).jpg", "trip.jpg"]);
+    assert_eq!(names(&camera), ["trip (1).jpg", "trip.jpg"]);
 
     // Renamed and dated anew on the phone, it does not arrive again.
     fs::rename(camera.join("trip.jpg"), camera.join("holiday.jpg")).unwrap();

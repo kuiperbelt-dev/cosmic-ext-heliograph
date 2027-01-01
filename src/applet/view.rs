@@ -10,6 +10,7 @@ use cosmic::{Element, Theme, theme};
 use super::{Applet, Message};
 use crate::keys::Command;
 use crate::model::{self, Device};
+use crate::notes::{Act, Notes};
 use crate::{APP_NAME, fl, say, ui};
 
 /// The height of a picture in the popup: four stand side by side, each in the thumbnails' shape.
@@ -219,6 +220,31 @@ fn words<'a>(line: String) -> Element<'a, Message> {
         .into()
 }
 
+/// The most height of the notifications, which scroll beyond it.
+const LIST: f32 = 360.0;
+
+/// The newest of the phone's notifications, as the window shows them.
+fn notifications<'a>(app: &'a Applet, d: &Device) -> Option<Element<'a, Message>> {
+    let sp = theme::spacing();
+    let notes: &'a Notes = app.notes.get(&d.id).filter(|n| !n.shown.is_empty())?;
+    let look = ui::notes::Look {
+        pictures: &app.note_pictures,
+        reachable: d.reachable,
+        time: false,
+        military: false,
+        popup: true,
+    };
+    let entries = ui::notes::entries(&look, notes, Message::Note, |_, inside| inside);
+    let list = column::with_children(entries)
+        .spacing(sp.space_xs)
+        .padding([0, sp.space_m]);
+    // An open stack can be taller than the screen.
+    let list = container(cosmic::widget::scrollable(list)).max_height(LIST);
+    Some(ui::notes::watch(list, |on| {
+        Message::Note(Act::OverList(on))
+    }))
+}
+
 fn popup(app: &Applet) -> Element<'_, Message> {
     let sp = theme::spacing();
     let open = || {
@@ -242,6 +268,17 @@ fn popup(app: &Applet) -> Element<'_, Message> {
         Some(d) => {
             all.push(header(d));
             all.extend(others(app, d));
+            // Its place is there also without it, so that what stands below stays in its own.
+            let pictured = d.offers_files() && !app.thumbs.is_empty();
+            let mut list = column::with_capacity(3).spacing(sp.space_xxxs);
+            if let Some(notes) = notifications(app, d) {
+                list = list.push(divider()).push(notes);
+                if pictured {
+                    list = list.push(divider());
+                }
+            }
+            all.push(list.into());
+            let top = all.len();
             if let Some(line) = pictures(app).filter(|_| d.offers_files()) {
                 all.push(line);
             }
@@ -277,6 +314,12 @@ fn popup(app: &Applet) -> Element<'_, Message> {
             }
             all.push(divider());
             all.push(open());
+            let below = column::with_children(all.split_off(top))
+                .spacing(sp.space_xxxs)
+                .width(Length::Fill);
+            all.push(ui::notes::watch(below, |on| {
+                Message::Note(Act::OverRest(on))
+            }));
         }
     }
     column::with_children(all)

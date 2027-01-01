@@ -1,4 +1,4 @@
-.TH COSMIC-EXT-HELIOGRAPH 1 "December 2026" "cosmic-ext-heliograph 0.1.0" "User Commands"
+.TH COSMIC-EXT-HELIOGRAPH 1 "January 2027" "cosmic-ext-heliograph 0.2.0" "User Commands"
 .SH NAME
 cosmic-ext-heliograph \- phone connection for the COSMIC desktop
 .SH SYNOPSIS
@@ -6,6 +6,9 @@ cosmic-ext-heliograph \- phone connection for the COSMIC desktop
 .br
 .B cosmic-ext-heliograph daemon
 .RI [ options ]
+.br
+.B cosmic-ext-heliograph send
+.IR FILE ...
 .SH DESCRIPTION
 Connects an Android phone that runs the KDE Connect app: copies its new pictures, shares copied text, sends and
 receives files, and shows the files on it. A second start brings the open window forward.
@@ -13,6 +16,9 @@ receives files, and shows the files on it. A second start brings the open window
 .B daemon
 runs the part that talks to the phone. The window starts it when it is needed, and it starts at login once a phone
 is paired.
+.PP
+.B send
+sends files and folders to the connected phone. With several phones connected, the window asks which.
 .SH OPTIONS
 .TP
 .BR \-V ", " \-\-version

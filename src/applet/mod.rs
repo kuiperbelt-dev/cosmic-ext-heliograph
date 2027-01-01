@@ -15,7 +15,7 @@ use cosmic::applet::token::subscription::{
 use cosmic::cctk::sctk::reexports::calloop;
 use cosmic::iced::core::keyboard::{Key, key::Named};
 use cosmic::iced::core::window;
-use cosmic::iced::{Rectangle, Subscription, event, keyboard};
+use cosmic::iced::{Rectangle, Subscription, event, keyboard, mouse};
 use cosmic::surface::action::destroy_popup;
 use cosmic::{Element, widget};
 use futures::StreamExt;
@@ -23,8 +23,9 @@ use zbus::Proxy;
 
 use crate::client::{self, Event, Signal};
 use crate::gallery::{self, Thumb};
-use crate::model::{self, Batch, Device, PictureSettings};
-use crate::{APPLET_ID, fl, say};
+use crate::model::{self, Batch, Device, Note, PictureSettings};
+use crate::notes::{self, Notes};
+use crate::{APPLET_ID, fl, say, ui};
 
 /// The pictures the popup shows.
 const PICTURES: usize = 4;
@@ -49,6 +50,13 @@ pub enum Message {
     PopupClosed(window::Id),
     Surface(cosmic::surface::Action<Message>),
     Escape,
+    /// What the phone with this id shows now.
+    Notes(String, Option<(Vec<Note>, client::Icons)>),
+    Note(notes::Act),
+    Replied(String, u64, Result<(), String>),
+    NoteCalled(String, Result<(), String>),
+    /// The pointer left the popup, or came back.
+    PointerAway(bool),
     ReadClipboard,
     Clipboard(Option<String>),
     /// Another paired phone was chosen.
@@ -82,6 +90,9 @@ pub struct Applet {
     /// Why the last check of that phone did not get every picture.
     trouble: String,
     thumbs: Vec<Thumb>,
+    /// What each phone shows, by its id.
+    notes: HashMap<String, Notes>,
+    note_pictures: ui::notes::Pictures,
     /// The picture folder is being read; again afterwards when `stale`.
     reading: bool,
     stale: bool,
@@ -200,6 +211,41 @@ impl Applet {
         })
     }
 
+    fn fetch_notes(&self) -> Task<Message> {
+        let Some(id) = self.phone().map(|d| d.id.clone()) else {
+            return Task::none();
+        };
+        let known = self.note_pictures.keys().cloned().collect();
+        self.ask(|p| async move {
+            let answer = client::notes(&p, &id, known).await;
+            Message::Notes(id, answer)
+        })
+    }
+
+    fn note_act(&mut self, act: notes::Act) -> Task<Message> {
+        let Some(id) = self.phone().map(|d| d.id.clone()) else {
+            return Task::none();
+        };
+        let Some(list) = self.notes.get_mut(&id) else {
+            return Task::none();
+        };
+        let opens = matches!(act, notes::Act::Reply(_));
+        let call = list.act(act);
+        if opens {
+            return cosmic::widget::text_input::focus(ui::notes::REPLY_FIELD.clone());
+        }
+        let Some(call) = call else {
+            return Task::none();
+        };
+        self.ask(|p| async move {
+            let answer = client::note_call(&p, &id, &call).await;
+            match call {
+                notes::Call::Reply { number, .. } => Message::Replied(id, number, answer),
+                _ => Message::NoteCalled(id, answer),
+            }
+        })
+    }
+
     /// Reads the latest thumbnails for the open popup, one reading at a time.
     fn read_pictures(&mut self) -> Task<Message> {
         let Some(folder) = self.settings().filter(|s| s.on).map(|s| s.folder.clone()) else {
@@ -304,6 +350,7 @@ impl Applet {
         let ours = |id: &str| self.phone().is_some_and(|d| d.id == id);
         match signal {
             Signal::Devices => self.fetch_devices(),
+            Signal::Notes { id } if ours(&id) => self.fetch_notes(),
             Signal::Pictures { id } | Signal::PicturesChecked { id } if ours(&id) => {
                 self.fetch_pictures()
             }
@@ -359,6 +406,8 @@ impl cosmic::Application for Applet {
             pictures: None,
             trouble: String::new(),
             thumbs: vec![],
+            notes: HashMap::new(),
+            note_pictures: HashMap::new(),
             reading: false,
             stale: false,
             copied: None,
@@ -378,6 +427,12 @@ impl cosmic::Application for Applet {
     fn subscription(&self) -> Subscription<Message> {
         let tokens = activation_token_subscription(0).map(Message::Token);
         let escape = event::listen_with(|event, _, _| match event {
+            cosmic::iced::Event::Mouse(mouse::Event::CursorLeft) => {
+                Some(Message::PointerAway(true))
+            }
+            cosmic::iced::Event::Mouse(mouse::Event::CursorEntered) => {
+                Some(Message::PointerAway(false))
+            }
             cosmic::iced::Event::Keyboard(keyboard::Event::KeyPressed {
                 key: Key::Named(Named::Escape),
                 ..
@@ -399,6 +454,7 @@ impl cosmic::Application for Applet {
                 self.proxy = None;
                 self.sending.clear();
                 self.lost = true;
+                self.notes.values_mut().for_each(Notes::daemon_lost);
                 for d in &mut self.devices {
                     d.reachable = false;
                 }
@@ -406,7 +462,34 @@ impl cosmic::Application for Applet {
             Message::Devices(devices) => {
                 self.listed = true;
                 self.devices = devices;
-                return self.fetch_pictures();
+                return Task::batch([self.fetch_pictures(), self.fetch_notes()]);
+            }
+            Message::Notes(id, Some((list, icons))) => {
+                for (name, png) in icons {
+                    let handle = cosmic::widget::image::Handle::from_bytes(png);
+                    self.note_pictures.insert(name, handle);
+                }
+                self.notes.entry(id).or_default().arrived(list);
+            }
+            Message::Notes(_, None) => {}
+            Message::Note(act) => return self.note_act(act),
+            Message::Replied(id, number, result) => {
+                let why = result.err().map(|e| say::note(&e));
+                let notes = self.notes.get_mut(&id);
+                if let Some(why) = notes.and_then(|n| n.replied(number, why)) {
+                    return self.notify(fl!("reply-not-sent", reason = why), &id);
+                }
+            }
+            Message::PointerAway(away) => {
+                self.notes.values_mut().for_each(|n| n.set_away(away));
+            }
+            Message::NoteCalled(_, Ok(())) => {}
+            Message::NoteCalled(id, Err(e)) => {
+                if let Some(notes) = self.notes.get_mut(&id) {
+                    notes.refused();
+                }
+                self.note = Some(say::note(&e));
+                return self.fetch_notes();
             }
             Message::Pictures(id, settings, trouble) => {
                 if self.phone().is_some_and(|d| d.id == id) {
@@ -433,14 +516,21 @@ impl cosmic::Application for Applet {
                     self.picked = None;
                     self.note = None;
                     self.copied = None;
+                    self.notes.values_mut().for_each(Notes::left);
                     // The next opening shows the connected phone again.
-                    return self.fetch_pictures();
+                    return Task::batch([self.fetch_pictures(), self.fetch_notes()]);
                 }
             }
             Message::Surface(action) => {
                 return cosmic::task::message(cosmic::Action::Surface(action));
             }
-            Message::Escape => return self.close_popup(),
+            Message::Escape => {
+                let phone = self.phone().map(|d| d.id.clone());
+                let notes = phone.and_then(|id| self.notes.get_mut(&id));
+                if !notes.is_some_and(Notes::close_reply) {
+                    return self.close_popup();
+                }
+            }
             Message::ReadClipboard => {
                 return cosmic::iced::clipboard::read()
                     .map(|text| cosmic::Action::App(Message::Clipboard(text)));
@@ -450,7 +540,8 @@ impl cosmic::Application for Applet {
                 self.picked = Some(id);
                 self.thumbs.clear();
                 self.note = None;
-                return self.fetch_pictures();
+                self.notes.values_mut().for_each(Notes::left);
+                return Task::batch([self.fetch_pictures(), self.fetch_notes()]);
             }
             Message::Find => {
                 if let Some(id) = self.phone().map(|d| d.id.clone()) {

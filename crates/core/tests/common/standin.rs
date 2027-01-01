@@ -24,7 +24,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio_rustls::TlsConnector;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub const CAMERA: &str = "/storage/emulated/0/DCIM/Camera";
 pub const DOWNLOAD: &str = "/storage/emulated/0/Download";
@@ -41,6 +41,8 @@ pub struct Shared {
     pub refuse: bool,
     /// Waited before each read of a file, for a slow connection; zero for none.
     pub read_delay: std::time::Duration,
+    /// Waited before each write, removal and new folder; zero for none.
+    pub change_delay: std::time::Duration,
     pub served: AtomicU64,
     /// Requests that would have changed something.
     pub writes: AtomicU64,
@@ -58,6 +60,9 @@ pub struct Shared {
     pub connections: u64,
     /// Every packet the computer sent over the link.
     pub received: Vec<Packet>,
+    /// What the phone shows, as the bodies of its notification packets, each with its icon. Sent
+    /// when the computer asks.
+    pub notifications: Vec<(serde_json::Value, Option<Vec<u8>>)>,
     /// Sends a packet to the computer over the current link.
     pub link: Option<mpsc::UnboundedSender<Vec<u8>>>,
     /// Password attempts that reached the SFTP server.
@@ -218,6 +223,7 @@ impl Standin {
                     out.push(Packet::new(packet::T_PAIR, json!({"pair": true})));
                 }
                 "kdeconnect.sftp.request" => out.push(self.offer(ip).await),
+                "kdeconnect.notification.request" => out.extend(self.notified(ip, &p).await),
                 _ => {}
             }
             for p in out {
@@ -225,6 +231,48 @@ impl Standin {
             }
         }
         writer.abort();
+    }
+
+    /// The answer to a request: everything shown, or the word that a cleared one is gone.
+    async fn notified(&self, ip: IpAddr, request: &Packet) -> Vec<Packet> {
+        if let Some(key) = request.str_field("cancel") {
+            let mut ctl = self.ctl.lock().unwrap();
+            ctl.notifications.retain(|(body, _)| body["id"] != key);
+            return vec![Packet::new(
+                "kdeconnect.notification",
+                json!({"id": key, "isCancel": true}),
+            )];
+        }
+        let shown = self.ctl.lock().unwrap().notifications.clone();
+        let mut out = vec![];
+        for (body, icon) in shown {
+            let mut p = Packet::new("kdeconnect.notification", body);
+            if let Some(icon) = icon {
+                p.payload_size = Some(icon.len() as i64);
+                p.payload_transfer_info = Some(json!({"port": self.serve_once(ip, icon).await}));
+            }
+            out.push(p);
+        }
+        out
+    }
+
+    /// Hands `bytes` to the first connection on a port of its own.
+    async fn serve_once(&self, ip: IpAddr, bytes: Vec<u8>) -> u16 {
+        let l = TcpListener::bind(SocketAddr::new(ip, 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let v = PinVerifier::new(Pin::Open, None);
+        let acceptor = TlsAcceptor::from(tls::server_config(&self.identity, v).unwrap());
+        let task = tokio::spawn(async move {
+            let Ok((s, _)) = l.accept().await else {
+                return;
+            };
+            if let Ok(mut tls) = acceptor.accept(s).await {
+                let _ = tls.write_all(&bytes).await;
+                let _ = tls.shutdown().await;
+            }
+        });
+        self.ctl.lock().unwrap().sessions.push(task);
+        port
     }
 
     async fn offer(&self, ip: IpAddr) -> Packet {
@@ -361,6 +409,11 @@ struct Files {
 }
 
 impl Files {
+    async fn slowly(&self) {
+        let delay = self.ctl.lock().unwrap().change_delay;
+        tokio::time::sleep(delay).await;
+    }
+
     fn local(&self, path: &str) -> Result<PathBuf, StatusCode> {
         let c = self.ctl.lock().unwrap();
         [
@@ -559,6 +612,7 @@ impl russh_sftp::server::Handler for Files {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
+        self.slowly().await;
         let path = self.writable(&handle_text(&handle))?;
         let f = std::fs::File::options()
             .write(true)
@@ -583,6 +637,7 @@ impl russh_sftp::server::Handler for Files {
     }
 
     async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, StatusCode> {
+        self.slowly().await;
         std::fs::remove_file(self.writable(&text(&filename))?)
             .map_err(|_| StatusCode::NoSuchFile)?;
         Ok(Files::ok(id))
@@ -607,11 +662,12 @@ impl russh_sftp::server::Handler for Files {
 
     async fn mkdir(
         &mut self,
-        _id: u32,
-        _path: SftpString,
+        id: u32,
+        path: SftpString,
         _attrs: FileAttributes,
     ) -> Result<Status, StatusCode> {
-        self.changed()
+        std::fs::create_dir(self.writable(&text(&path))?).map_err(|_| StatusCode::Failure)?;
+        Ok(Files::ok(id))
     }
 
     async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {

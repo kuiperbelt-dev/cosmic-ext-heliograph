@@ -471,6 +471,7 @@ These crates are GPL-3.0-only: cosmic-panel-config 1.12.0, xdg-shell-wrapper-con
 | unicode-ccc | 0.4.0 | MIT/Apache-2.0 | [954f335b8baf](#text-954f335b8baf), [c80c671db143](#text-c80c671db143) |
 | unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | [85ad950cce87](#text-85ad950cce87), [30fefc3a7d6a](#text-30fefc3a7d6a), [361d79129578](#text-361d79129578) |
 | unicode-linebreak | 0.1.5 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
+| unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | [954f335b8baf](#text-954f335b8baf), [033a9383ff21](#text-033a9383ff21), [361d79129578](#text-361d79129578) |
 | unicode-properties | 0.1.4 | MIT/Apache-2.0 | [954f335b8baf](#text-954f335b8baf), [033a9383ff21](#text-033a9383ff21) |
 | unicode-script | 0.5.8 | MIT OR Apache-2.0 | [a570e450131b](#text-a570e450131b), [66a2ea9ed607](#text-66a2ea9ed607) |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 | [954f335b8baf](#text-954f335b8baf), [033a9383ff21](#text-033a9383ff21) |
@@ -596,7 +597,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="text-033a9383ff21"></a>
 ### Text 033a9383ff21
 
-Used by: heck 0.4.1, unicode-bidi 0.3.18, unicode-properties 0.1.4, unicode-segmentation 1.13.3, unicode-width 0.2.2
+Used by: heck 0.4.1, unicode-bidi 0.3.18, unicode-normalization 0.1.26, unicode-properties 0.1.4, unicode-segmentation 1.13.3, unicode-width 0.2.2
 
 ```text
 Copyright (c) 2015 The Rust Project Developers
@@ -5278,7 +5279,7 @@ SOFTWARE.
 <a id="text-361d79129578"></a>
 ### Text 361d79129578
 
-Used by: unicode-ident 1.0.24
+Used by: unicode-ident 1.0.24, unicode-normalization 0.1.26
 
 ```text
 UNICODE LICENSE V3
@@ -13488,7 +13489,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="text-954f335b8baf"></a>
 ### Text 954f335b8baf
 
-Used by: ahash 0.8.12, arc-swap 1.9.2, arrayvec 0.7.8, asn1-rs 0.7.2, asn1-rs-derive 0.6.0, async-channel 2.5.0, async-executor 1.14.0, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-recursion 1.1.1, async-signal 0.2.14, async-task 4.7.1, atomic-waker 1.1.2, base64 0.22.1, bitflags 1.3.2, bitflags 2.13.3, blocking 1.6.2, bstr 1.13.1, btoi 0.5.0, by_address 1.2.1, cfg-if 1.0.4, concurrent-queue 2.5.0, crossbeam-utils 0.8.22, cryoglyph 0.1.0, curve25519-dalek-derive 0.1.1, data-url 0.3.2, der-parser 10.0.0, displaydoc 0.2.7, equivalent 1.0.2, errno 0.3.14, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, ff 0.14.0, fixedbitset 0.5.9, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.2, futures-lite 2.6.1, gethostname 1.1.0, gif 0.13.3, gif 0.14.2, glow 0.16.0, group 0.14.0, hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.1, heck 0.4.1, hex_color 3.0.0, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.0, keyboard-types 0.8.3, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, linux-raw-sys 0.6.5, lock_api 0.4.14, log 0.4.35, mime 0.3.17, num-bigint 0.4.8, num-bigint 0.5.1, num-integer 0.1.47, num-traits 0.2.19, oid-registry 0.8.1, once_cell 1.21.4, ordered-stream 0.2.0, palette 0.7.7, palette_derive 0.7.7, palette_math 0.7.7, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, petgraph 0.8.3, piper 0.2.5, png 0.17.16, png 0.18.1, polling 3.11.0, regex-automata 0.4.18, renderdoc-sys 1.1.0, ron 0.12.2, roxmltree 0.20.0, roxmltree 0.21.3, rsa 0.10.0, rustc-hash 1.1.0, rusticata-macros 4.1.0, rustix 0.38.44, rustix 1.1.6, rustls 0.23.49, scoped-tls 1.0.1, scopeguard 1.2.0, signal-hook-registry 1.4.8, simplecss 0.2.2, smallvec 1.16.7, smol_str 0.3.6, socket2 0.5.10, socket2 0.6.5, stable_deref_trait 1.2.1, svgtypes 0.15.3, swash 0.2.10, tempfile 3.27.0, toml 0.5.11, ttf-parser 0.25.1, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicase 2.9.0, unicode-bidi 0.3.18, unicode-bidi-mirroring 0.4.0, unicode-ccc 0.4.0, unicode-properties 0.1.4, unicode-segmentation 1.13.3, unicode-vo 0.1.0, unicode-width 0.2.2, url 2.5.8, uuid 1.24.1, weezl 0.1.12, wl-clipboard-rs 0.9.5, x509-parser 0.17.0, xdg 3.0.0, yazi 0.2.1, zeno 0.3.3
+Used by: ahash 0.8.12, arc-swap 1.9.2, arrayvec 0.7.8, asn1-rs 0.7.2, asn1-rs-derive 0.6.0, async-channel 2.5.0, async-executor 1.14.0, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-recursion 1.1.1, async-signal 0.2.14, async-task 4.7.1, atomic-waker 1.1.2, base64 0.22.1, bitflags 1.3.2, bitflags 2.13.3, blocking 1.6.2, bstr 1.13.1, btoi 0.5.0, by_address 1.2.1, cfg-if 1.0.4, concurrent-queue 2.5.0, crossbeam-utils 0.8.22, cryoglyph 0.1.0, curve25519-dalek-derive 0.1.1, data-url 0.3.2, der-parser 10.0.0, displaydoc 0.2.7, equivalent 1.0.2, errno 0.3.14, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, ff 0.14.0, fixedbitset 0.5.9, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.2, futures-lite 2.6.1, gethostname 1.1.0, gif 0.13.3, gif 0.14.2, glow 0.16.0, group 0.14.0, hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.1, heck 0.4.1, hex_color 3.0.0, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.0, keyboard-types 0.8.3, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, linux-raw-sys 0.6.5, lock_api 0.4.14, log 0.4.35, mime 0.3.17, num-bigint 0.4.8, num-bigint 0.5.1, num-integer 0.1.47, num-traits 0.2.19, oid-registry 0.8.1, once_cell 1.21.4, ordered-stream 0.2.0, palette 0.7.7, palette_derive 0.7.7, palette_math 0.7.7, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, petgraph 0.8.3, piper 0.2.5, png 0.17.16, png 0.18.1, polling 3.11.0, regex-automata 0.4.18, renderdoc-sys 1.1.0, ron 0.12.2, roxmltree 0.20.0, roxmltree 0.21.3, rsa 0.10.0, rustc-hash 1.1.0, rusticata-macros 4.1.0, rustix 0.38.44, rustix 1.1.6, rustls 0.23.49, scoped-tls 1.0.1, scopeguard 1.2.0, signal-hook-registry 1.4.8, simplecss 0.2.2, smallvec 1.16.7, smol_str 0.3.6, socket2 0.5.10, socket2 0.6.5, stable_deref_trait 1.2.1, svgtypes 0.15.3, swash 0.2.10, tempfile 3.27.0, toml 0.5.11, ttf-parser 0.25.1, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicase 2.9.0, unicode-bidi 0.3.18, unicode-bidi-mirroring 0.4.0, unicode-ccc 0.4.0, unicode-normalization 0.1.26, unicode-properties 0.1.4, unicode-segmentation 1.13.3, unicode-vo 0.1.0, unicode-width 0.2.2, url 2.5.8, uuid 1.24.1, weezl 0.1.12, wl-clipboard-rs 0.9.5, x509-parser 0.17.0, xdg 3.0.0, yazi 0.2.1, zeno 0.3.3
 
 ```text
 Apache License

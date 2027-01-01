@@ -53,9 +53,9 @@ pub(crate) fn numbered(name: &str, n: u32) -> String {
     }
 }
 
-/// The numbers a name is tried with where the second of its kind is "name (2).ext".
+/// The numbers a name is tried with: the name itself, then "name (1).ext" and so on.
 pub(crate) fn numbers() -> impl Iterator<Item = u32> {
-    std::iter::once(0).chain(2..1000)
+    0..1000
 }
 
 /// The hidden name a file has while it arrives.

@@ -4,6 +4,7 @@
 #
 #   tools/gui-demo.sh OUTDIR     screenshots of each state, at 1100x720 and 460 wide, and checks of what the
 #                                daemon did (THEMES="dark" narrows it, ONLY=preview_scenes runs that alone)
+#                                UDP=PORT moves the daemon's discovery port, for two demos at once
 #
 # Needs a build: cargo build --release --examples -p heliograph-core && cargo build --release
 set -euo pipefail
@@ -21,7 +22,8 @@ TARGET=${CARGO_TARGET_DIR:-$REPO/target}/${PROFILE:-release}
 BIN=$TARGET/cosmic-ext-heliograph
 DEMO=$TARGET/examples/demo_phone
 FAKE=$TARGET/examples/fake_phone
-UDP=17160
+# Its own port where several of these run at once.
+UDP=${UDP:-17160}
 fails=0
 
 ts() { date +%H:%M:%S.%3N; }
@@ -116,7 +118,8 @@ desktop() { # THEME WIDTH HEIGHT
         || printf false > "$c/com.system76.CosmicTheme.Mode/v1/is_dark"
     printf true > "$c/com.system76.CosmicAppletTime/v1/military_time"
     head -c 900 /dev/zero > "$H/Downloads/Lease.pdf"
-    vdesk start "${W}x${HT}" > /dev/null
+    # A busy computer may need more than one try.
+    vdesk start "${W}x${HT}" > /dev/null || { sleep 10; vdesk start "${W}x${HT}" > /dev/null; }
     local sock=$XDG_RUNTIME_DIR/$(sed -n 's/^WAYLAND_DISPLAY=//p' "$XDG_RUNTIME_DIR/vdesk-$VDESK_NAME/env")
     python3 -I "$HERE/vinput.py" "$sock" "$W" "$HT" --listen "$SCENE/vi.sock" > "$SCENE/vi.out" 2>&1 &
     PIDS+=($!)
@@ -137,8 +140,10 @@ copied_text() { # true or false, for both directions
     local s; s=$(api ClipboardSettings s "$ID")
     grep -q "\"send\" b $1" <<< "$s" && grep -q "\"receive\" b $1" <<< "$s"
 }
-# A paired phone with pictures and files, and one that is away.
-paired() { # [demo_phone options]
+# A paired phone with pictures and files, and one that is away. It has notifications only where a scene asks for them,
+# so that everything else keeps its place.
+paired() { # [--posted] [demo_phone options]
+    if [ "${1:-}" = --posted ]; then shift; else set -- --unposted "$@"; fi
     run "$DEMO" --state-dir "$H/state" --dir "$SCENE/phone" --target 127.0.0.1:$UDP --away "Old Pixel" "$@"
     check "the demo phone is ready" wait_for 20 grep -q "demo-phone: ready" "$LOG"
 }
@@ -197,14 +202,14 @@ phone_scenes() { # THEME WIDTH HEIGHT
     shot settings
     if [ $SIZE = wide ]; then
         # Into the panel and out again: only our name comes and goes.
-        click 1027 664; shot settings-in-panel
-        check "the icon is added to the panel" panel_has dev.kuiperbelt.Heliograph.Applet plugins_wings
-        check "the panel keeps what it had" panel_has CosmicAppletAudio plugins_wings
-        click 1027 664
-        check "the icon is taken out of the panel" \
-            bash -c "! grep -q dev.kuiperbelt.Heliograph '$H/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings'"
         point 900 500; vi scroll 20; sleep 0.5
         shot settings-end
+        click 1027 531; shot settings-in-panel
+        check "the icon is added to the panel" panel_has dev.kuiperbelt.Heliograph.Applet plugins_wings
+        check "the panel keeps what it had" panel_has CosmicAppletAudio plugins_wings
+        click 1027 531
+        check "the icon is taken out of the panel" \
+            bash -c "! grep -q dev.kuiperbelt.Heliograph '$H/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings'"
     fi
     wkey -k Escape
     if [ $SIZE = narrow ]; then
@@ -372,9 +377,11 @@ preview_scenes() { # THEME WIDTH HEIGHT [DENSITY]
     wkey -k End; wkey -k Up; wkey -k space; wkey -k space; sleep 1
     shot preview-coming
     check "a second press does not start it twice" test "$(looks)" = 1
-    ctrl 1; sleep 2
-    check "leaving Files cancels it" test "$(looks)" = 0
-    ctrl 2; sleep 3
+    # To another folder. The Overview shows this one too, so a file on its way goes on there.
+    if [ $SIZE = wide ]; then click 352 204; else click 102 246; fi
+    sleep 2
+    check "leaving the folder cancels it" test "$(looks)" = 0
+    wkey "Download"; wkey -k Return; sleep 3
     check "and nothing pops up" bash -c "! grep -q 'Holiday' '$SCENE/opened.log'"
     shot preview-left
     check "no part of it is left" bash -c "! find '$H/.cache/cosmic-ext-heliograph' \( -name '*.part' -o -name '*.mp4' \) | grep -q ."
@@ -448,7 +455,7 @@ drag_scenes() { # THEME WIDTH HEIGHT [DENSITY]
     drag 500 382 700 520
     sleep 2
     check "a drop on our list sends nothing" test "$(sent)" = "$before"
-    check "nothing new is in the phone's folder" bash -c "! ls '$d' | grep -q '(2)'"
+    check "nothing new is in the phone's folder" bash -c "! ls '$d' | grep -q '(1)'"
     shot drag-own
     # A click still selects a file and opens a folder, and a double click shows a file.
     wkey -k Escape; click 500 382; shot drag-click-file
@@ -472,6 +479,53 @@ drag_scenes() { # THEME WIDTH HEIGHT [DENSITY]
     check "a file dropped on COSMIC Files is copied there" wait_for 20 cmp -s "$SCENE/phone/storage/Download/Boarding pass.pdf" "$SCENE/files/Boarding pass.pdf"
     shot drag-cosmic-files
     check "as a copy" test -f "$SCENE/phone/storage/Download/Boarding pass.pdf"
+}
+
+# A folder sent to a phone that is slow to take it, then deleted there and stopped half way.
+folder_scenes() { # THEME WIDTH HEIGHT [DENSITY]
+    [ -z "${4:-}" ] || return 0
+    desktop "$1" "$2" "$3"; paired --slow-changes; daemon; window; linked
+    local src="$H/Holiday photos" d=$SCENE/phone/storage/Download i
+    mkdir -p "$src/Day one" "$src/Empty"
+    for i in $(seq 200); do
+        echo "$i" > "$src/IMG_$i.txt"
+        echo "$i" > "$src/Day one/IMG_$i.txt"
+    done
+    ln -s "$H/Downloads" "$src/Link"
+    tab_files
+    if [ $SIZE = wide ]; then click 68 23; shot folder-menu; wkey -k Escape; fi
+    api SendFile sss "$ID" "$src" "" > /dev/null
+    sleep 4
+    shot folder-sending
+    check "the folder arrives" wait_for 60 diff -rq --exclude=Link "$src" "$d/Holiday photos"
+    check "without the link" test ! -e "$d/Holiday photos/Link"
+    sleep 1
+    shot folder-sent
+    sleep 6
+    wkey -k F5; sleep 3
+    pick 0
+    wkey -k Delete
+    wkey -k Tab; wkey -k Return
+    sleep 3
+    shot folder-deleting
+    if [ $SIZE = wide ]; then click 1014 674; else click 374 755; fi
+    sleep 2
+    shot folder-delete-stopped
+    check "part of the folder is still there" test -d "$d/Holiday photos"
+    check "and part of it is gone" bash -c "[ \$(find '$d/Holiday photos' -type f | wc -l) -lt 400 ]"
+    local left; left=$(find "$d/Holiday photos" -type f | wc -l)
+    sleep 2
+    check "the deleting has stopped" test "$(find "$d/Holiday photos" -type f | wc -l)" = "$left"
+    # Sent again, beside what is left, and canceled half way: only complete files stay.
+    api SendFile sss "$ID" "$src" "" > /dev/null
+    sleep 4
+    if [ $SIZE = wide ]; then click 1014 674; else click 374 755; fi
+    sleep 2
+    local again="$d/Holiday photos (1)"
+    check "a canceled send leaves part of the folder" \
+        bash -c "n=\$(find '$again' -type f | wc -l); [ \$n -gt 0 ] && [ \$n -lt 400 ]"
+    check "and no half file" bash -c "! find '$d' -name '*.part' | grep -q . && \
+        ! diff -rq --exclude=Link '$src' '$again' | grep -v '^Only in .*/home/Holiday photos' | grep -q ."
 }
 
 # Files on their way when the phone goes away: nothing is lost without a word.
@@ -517,6 +571,308 @@ trouble_scenes() { # THEME WIDTH HEIGHT [DENSITY]
     shot pictures-back
 }
 
+# The Overview while pictures are not copied: the phone's newest downloads, and the offer before that.
+downloads_scenes() { # THEME WIDTH HEIGHT [DENSITY]
+    local v=${4:+-$4}
+
+    # A phone that was just paired is asked about its pictures once.
+    desktop "$1" "$2" "$3"; [ -z "${4:-}" ] || spacious
+    paired; daemon; linked
+    mkdir -p "$H/state/photos"
+    printf '{"on":false,"folder":null,"token":null,"since_ms":0,"older":false,"offer":true,"copied":[]}' \
+        > "$H/state/photos/$ID.json"
+    window
+    shot offer$v
+    if [ -z "${4:-}" ]; then
+        if [ $SIZE = wide ]; then click 757 346; else click 311 390; fi
+        sleep 2
+        check "Not now is stored" grep -q '"offer":false' "$H/state/photos/$ID.json"
+        check "and copying stays off" grep -q '"on":false' "$H/state/photos/$ID.json"
+        shot offer-answered
+    fi
+
+    desktop "$1" "$2" "$3"; stand_ins; [ -z "${4:-}" ] || spacious
+    paired; daemon; window; linked
+    local d=$SCENE/phone/storage/Download
+    shot downloads$v
+    if [ -z "${4:-}" ]; then
+        local x=600 y=251
+        [ $SIZE = wide ] || { x=200; y=295; }
+        point $x $((y + 45)); vi rightclick; sleep 1; shot downloads-menu; wkey -k Escape; wkey -k Escape
+        double_click $x $y
+        check "a double click in the card shows the file" opened "previewer 400 .*/Boarding pass.pdf"
+        printf 'ticket' > "$d/Train ticket.pdf"
+        ctrl 2; sleep 1; ctrl 1; sleep 2
+        shot downloads-new-file
+        if [ $SIZE = wide ]; then click 1013 204; else click 372 248; fi
+        sleep 2
+        shot downloads-all-files
+        ctrl 1; sleep 1
+        find "$d" -mindepth 1 -maxdepth 1 -type f -delete
+        wkey -k F5; sleep 2
+        shot downloads-empty
+    fi
+    kill "${PIDS[1]}"; sleep 3
+    shot downloads-away$v
+
+    [ -z "${4:-}" ] || return 0
+    desktop "$1" "$2" "$3"; paired --refuse; daemon; window; linked
+    shot downloads-refused
+
+    # Out of the card into another program.
+    [ $SIZE = wide ] || return 0
+    desktop "$1" 1500 720; SIZE=wide
+    paired; daemon; window; linked
+    head -c 212000 /dev/urandom > "$SCENE/phone/storage/Download/Boarding pass.pdf"
+    wkey -k F5; sleep 2
+    mkdir "$SCENE/dropped"
+    run python3 -I "$HERE/drop-target.py" "$SCENE/dropped"
+    sleep 2
+    vdesk sh swaymsg '[title="drop-target"] resize set width 400 px' > /dev/null
+    sleep 1
+    drag 500 251 1300 360 downloads-drag
+    check "a file dragged from the card arrives" wait_for 20 arrived 1
+    check "with the phone's bytes" same "Boarding pass.pdf" 1
+}
+
+# The phone's notifications: on the Overview, answered, arriving, in Settings and in the panel popup.
+# A clicked popup opens the window with the reply line ready, so no scene needs its place.
+posted() { grep -c "notify-server: a notification" "$LOG" || true; }
+post() { # TEXT : a message arrives on the phone and has raised its popup
+    local before; before=$(posted)
+    printf '%s' "$1" > "$SCENE/phone/post"
+    wait_for 10 bash -c "[ \$(grep -c 'notify-server: a notification' '$LOG') -gt $before ]"
+    sleep 1
+}
+popup_click() { touch "$SCENE/click"; sleep 3; }
+answered() { api Notifications s "$ID" | grep -q '"answered" b true'; }
+note_scenes() { # THEME WIDTH HEIGHT [DENSITY]
+    local v=${4:+-$4}
+    desktop "$1" "$2" "$3"; [ -z "${4:-}" ] || spacious
+    paired --posted; run python3 -I "$HERE/notify-server.py" "$SCENE"; daemon; window; linked; with_pictures
+    shot notes$v
+    ctrl comma
+    point $((W - 120)) 500; vi scroll 6; sleep 0.8
+    shot notes-settings$v; wkey -k Escape
+    post "Are you bringing the stove?"
+    shot notes-new$v
+    popup_click
+    shot notes-reply$v
+    wkey "Yes, and fuel"
+    shot notes-typed$v
+    wkey -k Return; sleep 2
+    check "Enter sends the reply" answered
+    shot notes-answered$v
+    [ -z "${4:-}" ] || return 0
+
+    post "What time do we leave?"
+    popup_click
+    wkey "Seven"
+    post "And who drives?"
+    shot notes-held$v
+    kill "${PIDS[1]}"; sleep 3
+    wkey -k Return; sleep 1
+    shot notes-failed$v
+    wkey -k Escape
+    shot notes-away$v
+
+    # A title longer than its line, all of the list, and the menu of an entry.
+    desktop "$1" "$2" "$3"
+    paired --posted; run python3 -I "$HERE/notify-server.py" "$SCENE"; daemon; window; linked
+    post "The Saturday morning trail work and breakfast planning group|Meet at the north gate"
+    shot notes-long
+    if [ $SIZE = wide ]; then
+        click 372 294; shot notes-stack; click 372 294
+        click 909 203; shot notes-all
+        point 450 368; vi rightclick; sleep 1; shot notes-menu
+        click 470 388; sleep 1
+        check "the menu sets the app to list only" \
+            grep -q '"Doorbell":"list"' "$H/state/notifications/$ID.json"
+    fi
+    # With the window closed, a clicked popup starts it at that message.
+    kill "${PIDS[-1]}"; sleep 1
+    post "Sam Rivera|Running ten minutes late"
+    popup_click
+    sleep 4
+    shot notes-started
+    close_started_window
+
+    [ $SIZE != wide ] || note_clearing_scenes "$1"
+
+    # No notification has come from this phone.
+    desktop "$1" "$2" "$3"; paired; daemon; window; linked
+    ctrl comma
+    point $((W - 120)) 500; vi scroll 6; sleep 0.8
+    shot notes-allow
+    wkey -k Escape
+    touch "$SCENE/phone/allow"
+    check "notifications come once the phone allows them" \
+        wait_for 80 bash -c "$(declare -f api); api Notifications s '$ID' | grep -q Doorbell"
+}
+
+# Clearing all of the list and the only entry of it, and the pointer leaving the window: another program stands
+# beside the window, for the pointer to go to.
+note_clearing_scenes() { # THEME
+    desktop "$1" 1500 720; SIZE=wide
+    paired --posted; run python3 -I "$HERE/notify-server.py" "$SCENE"; daemon; window; linked
+    mkdir "$SCENE/dropped"
+    run python3 -I "$HERE/drop-target.py" "$SCENE/dropped"
+    sleep 2
+    vdesk sh swaymsg '[title="drop-target"] resize set width 400 px' > /dev/null
+    sleep 1
+    shot notes-before-clear
+    click 1006 203; sleep 2
+    shot notes-cleared
+    check "Clear all leaves nothing that can be cleared on the phone" \
+        bash -c "$(declare -f api); ! api Notifications s '$ID' | grep -q '\"clearable\" b true'"
+
+    # The only one, cleared with its cross, and then a new one with the pointer still there.
+    post "Sam Rivera|First message"
+    shot notes-only
+    click 1040 250; sleep 2
+    post "Sam Rivera|Second message"
+    shot notes-after-only
+
+    # Held under the pointer, and listed once the pointer is in the other program.
+    point 600 260
+    post "Sam Rivera|Third message"
+    shot notes-pointer-on
+    point 1300 400; sleep 1
+    shot notes-pointer-out
+}
+
+# Clear all with a full list, as it opens and with all of it shown.
+note_many_scenes() { # THEME WIDTH HEIGHT
+    [ "$2" = 1100 ] || return 0
+    local all
+    for all in no yes; do
+        desktop "$1" 1100 720
+        paired --posted --many 40; run python3 -I "$HERE/notify-server.py" "$SCENE"; daemon; window; linked
+        [ $all = no ] || click 909 203
+        shot notes-many-$all
+        click 1006 203; sleep 3
+        shot notes-many-cleared-$all
+        check "Clear all clears a full list (all shown: $all)" \
+            bash -c "$(declare -f api); ! api Notifications s '$ID' | grep -q '\"clearable\" b true'"
+    done
+}
+
+# The window the daemon started is not in PIDS, and goes while the daemon is still there.
+close_started_window() {
+    local p
+    for p in $(pgrep -f "^$BIN gui\$" || true); do
+        grep -qz "^HOME=$H\$" "/proc/$p/environ" 2> /dev/null && kill "$p"
+    done
+    sleep 0.5
+}
+
+# The panel popup's list and reply.
+note_panel_scenes() { # THEME WIDTH HEIGHT [DENSITY]
+    [ "$2" = 1100 ] || return 0
+    local v=${4:+-$4}
+    desktop "$1" 1100 720; [ -z "${4:-}" ] || spacious
+    paired --posted; daemon; linked; with_pictures; panel_icon
+    press_icon; shot notes-popup$v
+    [ -z "${4:-}" ] || return 0
+    # The first entry's Reply. Typing cannot be shown here: sway leaves the keyboard with the floating stand-in for
+    # the panel, not with its popup.
+    click 998 214; shot notes-popup-reply
+
+    desktop "$1" 1100 720
+    paired --posted --many 60; daemon; linked; with_pictures; panel_icon
+    press_icon; click 838 199; shot notes-popup-stack
+}
+
+# The entry in the menu of COSMIC Files, with the real cosmic-files and the scene's own settings.
+files_list() { cat "$H/.config/cosmic/com.system76.CosmicFiles/v1/context_actions" 2> /dev/null || true; }
+on_phone() { test -f "$SCENE/phone/storage/Download/$1"; }
+told() { grep -qF "string \"$1\"" "$SCENE/notes.log"; }
+reached() { [ "$(devices | grep -o '"reachable" b true' | wc -l)" = "$1" ]; }
+send_cli() { run env PATH="$TARGET:$PATH" "$BIN" send "$@"; }
+note_notifications() {
+    vdesk sh dbus-monitor --session "interface='org.freedesktop.Notifications',member='Notify'" \
+        > "$SCENE/notes.log" 2>&1 &
+    PIDS+=($!)
+    sleep 0.5
+}
+send_files() { # our own made-up files
+    mkdir -p "$H/Send/Holiday"
+    printf one > "$H/Send/a 100% -list.txt"
+    printf two > "$H/Send/-second.txt"
+    printf three > "$H/Send/Holiday/third.txt"
+}
+settings_end() { ctrl comma; point 900 500; vi scroll 20; sleep 1; }
+# Their own entry, which stays through on and off.
+theirs='[
+    (name: "Shrink", confirm: true, steps: ["mogrify -resize 50% %F"]),
+]'
+files_scenes() { # THEME WIDTH HEIGHT [DENSITY]
+    [ -z "${4:-}" ] && [ "$2" -ge 700 ] || return 0
+    command -v cosmic-files > /dev/null && command -v dbus-monitor > /dev/null \
+        || { say "FAIL: cosmic-files or dbus-monitor is missing"; fails=$((fails + 1)); return 0; }
+    desktop "$1" "$2" "$3"; paired; daemon; linked; note_notifications; send_files
+    local list=$H/.config/cosmic/com.system76.CosmicFiles/v1/context_actions
+    mkdir -p "${list%/*}"; echo "$theirs" > "$list"
+    window; settings_end; shot files-menu-off
+    check "nothing of ours is in the menu of Files before the switch" test "$(files_list)" = "$theirs"
+    click 1027 586; shot files-menu-on
+    check "the switch puts the entry in the list" grep -qF 'cosmic-ext-heliograph send %F' "$list"
+    click 1027 586
+    check "off leaves their list as it was" test "$(files_list)" = "$theirs"
+    click 1027 586
+    kill "${PIDS[-1]}"; unset 'PIDS[-1]'; sleep 1
+    run env PATH="$TARGET:$PATH" cosmic-files "$H/Send"
+    sleep 4
+    point 420 240; vi rightclick; sleep 1.5; shot files-entry-one
+    click 484 367
+    check "one file arrives, its name unchanged" wait_for 15 on_phone "a 100% -list.txt"
+    point 420 141; vi rightclick; sleep 1.5; shot files-entry-folder
+    click 484 376
+    check "a folder arrives" wait_for 15 on_phone "Holiday/third.txt"
+    ctrl a; point 420 190; vi rightclick; sleep 1.5; shot files-entry-several
+    click 484 244
+    check "a name that starts with a dash arrives" wait_for 15 on_phone "-second.txt"
+    check "and the other file and the folder" wait_for 15 on_phone "Holiday (1)/third.txt"
+    check "a quick send says nothing" bash -c "! grep -qE 'Sent to|not sent|No phone' '$SCENE/notes.log'"
+    # A phone that stops answering for a while: a slow send, with no window.
+    kill -STOP "${PIDS[1]}"
+    send_cli "$H/Send/-second.txt"
+    sleep 7
+    kill -CONT "${PIDS[1]}"
+    check "a slow send ends with a notification" wait_for 20 told "Sent to Galaxy Z Flip"
+    kill "${PIDS[1]}"
+    check "the phone is gone" wait_for 20 reached 0
+    send_cli "$H/Send/-second.txt"
+    check "with no phone, a notification says so" wait_for 20 told "No phone is connected"
+}
+# Two phones connected: the window asks which.
+which_scenes() { # THEME WIDTH HEIGHT [DENSITY]
+    [ -z "${4:-}" ] && [ "$2" -ge 700 ] || return 0
+    desktop "$1" "$2" "$3"; paired
+    run "$DEMO" --state-dir "$H/state" --dir "$SCENE/phone2" --target 127.0.0.1:$UDP --name "Pixel 9"
+    daemon; send_files
+    check "both phones connect" wait_for 30 reached 2
+    send_cli "$H/Send/-second.txt" "$H/Send/a 100% -list.txt"
+    check "the window starts" wait_for 30 grep -q "The window has started" "$LOG"
+    sleep 3; shot which-phone
+    check "nothing is sent before the choice" bash -c "! test -e '$SCENE/phone/storage/Download/-second.txt' -o -e '$SCENE/phone2/storage/Download/-second.txt'"
+    wkey -k Escape; shot which-phone-closed
+    send_cli "$H/Send/-second.txt"
+    sleep 2; shot which-phone-again
+    click 326 373; sleep 2; shot which-phone-sent
+    check "the chosen phone gets the file" wait_for 15 test -f "$SCENE/phone2/storage/Download/-second.txt"
+    check "the other one does not" test ! -e "$SCENE/phone/storage/Download/-second.txt"
+}
+# A list in Files that cannot be read: the switch is gray.
+unreadable_scenes() { # THEME WIDTH HEIGHT [DENSITY]
+    [ -z "${4:-}" ] || return 0
+    desktop "$1" "$2" "$3"; paired; daemon; linked
+    local list=$H/.config/cosmic/com.system76.CosmicFiles/v1/context_actions
+    mkdir -p "${list%/*}"; printf '[(name: ' > "$list"
+    window; ctrl comma
+    point $(($2 - 200)) 500; vi scroll 30; sleep 1; shot files-menu-unreadable
+    check "the list is left alone" test "$(files_list)" = "[(name: "
+}
 if [ -n "${ONLY:-}" ]; then
     for THEME in ${THEMES:-dark light}; do
         say "=== $THEME"
@@ -533,6 +889,10 @@ fi
 for THEME in ${THEMES:-dark light}; do
     say "=== $THEME"
     panel_scenes "$THEME"
+    note_scenes "$THEME" 1100 720
+    note_scenes "$THEME" 460 800
+    note_panel_scenes "$THEME" 1100 720
+    note_many_scenes "$THEME" 1100 720
     phone_scenes "$THEME" 1100 720
 
     # The menus, the context menu and the drawers.
@@ -552,13 +912,17 @@ for THEME in ${THEMES:-dark light}; do
     check "the changed file is still on the phone" test -f "$SCENE/phone/storage/Download/Floor plan.png"
 
     # The phone that is away.
-    # A line about KDE Connect stands above the tabs of a phone that is away.
-    click 130 197; click 328 179; shot away
-    click 409 179; shot away-files
+    click 130 197; click 328 142; shot away
+    click 409 142; shot away-files
     # Its pictures are turned on and set up while it is away.
-    click 328 179
+    click 328 142
     OLD=$(phone_id "Old Pixel")
-    click 675 393; sleep 1
+    mkdir -p "$H/state/photos"
+    # It is made to look just paired, so that its card asks about pictures.
+    printf '{"on":false,"folder":null,"token":null,"since_ms":0,"older":false,"offer":true,"copied":[]}' \
+        > "$H/state/photos/$OLD.json"
+    click 130 127; click 130 197
+    click 625 346; sleep 1
     check "pictures are on for the phone that is away" wait_for 5 pictures_on "$OLD"
     shot away-pictures-on
 
@@ -579,7 +943,11 @@ for THEME in ${THEMES:-dark light}; do
     preview_scenes "$THEME" 1100 720
     preview_scenes "$THEME" 460 800
     drag_scenes "$THEME" 1100 720
+    folder_scenes "$THEME" 1100 720
+    folder_scenes "$THEME" 460 800
     unsent_scenes "$THEME" 1100 720
+    downloads_scenes "$THEME" 1100 720
+    downloads_scenes "$THEME" 460 800
     trouble_scenes "$THEME" 1100 720
 
     # The phone does not let its files be read.
@@ -618,6 +986,10 @@ for THEME in ${THEMES:-dark light}; do
     check "a phone asks to pair" wait_for 20 has '"state" s "incoming"'
     sleep 1
     shot pairing-incoming
+
+    files_scenes "$THEME" 1100 720
+    which_scenes "$THEME" 1100 720
+    unreadable_scenes "$THEME" 1100 720
 done
 end_scene
 [ "$fails" = 0 ] && say "all checks passed; shots in $OUT" || { say "$fails checks failed"; exit 1; }

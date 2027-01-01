@@ -1,6 +1,6 @@
 //! The phone's files over SFTP, and this is the only module that holds the session. Besides
-//! listing, stat and reading, it writes: a new file (never an existing one), a rename that does not
-//! replace, and the removal of a partly sent file or of what the user chose to delete.
+//! listing, stat and reading, it writes: a new file or folder (never an existing one), a rename that
+//! does not replace, and the removal of a partly sent file or of what the user chose to delete.
 //!
 //! The phone's SFTP server uses the key pair of its KDE Connect certificate as host key, so the
 //! server is accepted only when its host key is the key of the paired certificate. The password
@@ -437,6 +437,15 @@ impl PhoneFiles {
     pub(crate) async fn rename(&self, from: &str, to: &str) -> Result<(), Cause> {
         self.sftp
             .rename(from.to_string(), to.to_string())
+            .await
+            .map(|_| ())
+            .map_err(cause)
+    }
+
+    /// The server refuses a `path` that exists.
+    pub(crate) async fn mkdir(&self, path: &str) -> Result<(), Cause> {
+        self.sftp
+            .mkdir(path.to_string(), FileAttributes::empty())
             .await
             .map(|_| ())
             .map_err(cause)

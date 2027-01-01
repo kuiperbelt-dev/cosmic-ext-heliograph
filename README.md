@@ -6,9 +6,9 @@ Connects your Android phone to your COSMIC desktop. Photos, files and copied tex
 
 [Manual](docs/MANUAL.md) · [kuiperbelt.dev/heliograph](https://kuiperbelt.dev/heliograph/) · [What's new](CHANGELOG.md)
 
-![Heliograph with a phone's latest pictures, a place to drop files, and what was sent and received](docs/images/overview.png)
+![Heliograph with a phone's notifications, stacked by app, and its latest pictures](docs/images/overview.png)
 
-New photos are copied to your Pictures folder. You can look through the phone's files without copying them first, drag them into your file manager, and make the phone ring when you can't find it. The phone runs the free [KDE Connect](https://kdeconnect.kde.org) app, so there's nothing of mine to install on it.
+The phone's notifications show up on the computer, and you can answer messages from there. New photos are copied to your Pictures folder. You can look through the phone's files without copying them first, drag them into your file manager, and make the phone ring when you can't find it. The phone runs the free [KDE Connect](https://kdeconnect.kde.org) app, so there's nothing of mine to install on it.
 
 ## Install
 
@@ -61,9 +61,8 @@ Before you need **Find my phone**, allow KDE Connect to show full screen notific
 
 - It has been tried with one real phone, a Samsung with Android.
 - iPhones can be paired, but that's untested, and they don't let other apps at their photos and files.
-- It doesn't show the phone's notifications, messages or calls yet.
+- It doesn't show the phone's text messages or calls yet.
 - To copy from the phone, press **Send Clipboard** in KDE Connect's notification after copying. Android doesn't let it happen by itself.
-- You can send files to the phone, but not folders.
 - Deleting on the phone can't be undone.
 - Quit KDE Connect or GSConnect on the computer first. They use the same connection.
 - English only.

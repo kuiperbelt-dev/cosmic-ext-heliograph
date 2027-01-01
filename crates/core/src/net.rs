@@ -316,9 +316,18 @@ impl Core {
 
     /// An identity arrived by UDP: connect unless we are already linked to that address.
     fn on_identity_heard(&self, info: IdentityInfo, ip: IpAddr) {
-        if info.device_id == self.device_id() || info.tcp_port.is_none() {
+        let Some(port) = info.tcp_port else {
+            return;
+        };
+        if info.device_id == self.device_id() {
             return;
         }
+        // Every attempt holds a permit, which bounds the open connections and `connecting`.
+        let Ok(permit) = self.inner.handshakes.clone().try_acquire_owned() else {
+            return;
+        };
+        // Anyone can announce any id: an attempt stands for its address only.
+        let at = (info.device_id.clone(), SocketAddr::new(ip, port));
         {
             let mut st = self.lock();
             let linked_here = st
@@ -326,19 +335,14 @@ impl Core {
                 .get(&info.device_id)
                 .and_then(|d| d.link.as_ref())
                 .is_some_and(|l| l.remote == ip);
-            if linked_here || !st.connecting.insert(info.device_id.clone()) {
+            if linked_here || !st.connecting.insert(at.clone()) {
                 return;
             }
         }
         let core = self.clone();
         tokio::spawn(async move {
-            let id = info.device_id.clone();
-            let Ok(permit) = core.inner.handshakes.clone().try_acquire_owned() else {
-                core.lock().connecting.remove(&id);
-                return;
-            };
             let opened = core.open_out(&info, ip, None).await;
-            core.lock().connecting.remove(&id);
+            core.lock().connecting.remove(&at);
             let result = match opened {
                 Ok((tls, cert)) => {
                     core.run_link(tls, cert, info, ip, false, Some(permit))

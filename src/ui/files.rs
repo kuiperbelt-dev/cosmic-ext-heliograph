@@ -1,7 +1,7 @@
 //! The phone's files: where one is, what is there, as a list or a grid, and what to do with what
 //! is selected.
 
-use crate::app::{App, FILE_LIST, Message};
+use crate::app::{App, FILE_LIST, Message, View};
 use crate::files::{CELL_PICTURE, Column, cell_h, row_h};
 use crate::format;
 use crate::keys::Command;
@@ -11,10 +11,10 @@ use crate::{fl, say, ui};
 use cosmic::iced::{Alignment, Background, Color, ContentFit, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, Theme, theme};
-use cosmic_ext_parts::{empty, named};
+use cosmic_ext_parts::{empty, named, search};
 
 /// Below this width the date column goes.
-const WIDE: f32 = 620.0;
+pub(super) const WIDE: f32 = 620.0;
 /// From this width the path and the buttons share a line, with room for a path of a few folders;
 /// at a roomier density a little later.
 const ONE_LINE: f32 = 900.0;
@@ -63,8 +63,7 @@ fn actions<'a>(app: &'a App, d: &'a Device) -> Element<'a, Message> {
     let delete = button::standard(Command::Delete.words().replace('…', ""))
         .leading_icon(icon::from_name("edit-delete-symbolic").size(16))
         .on_press_maybe(
-            app.files
-                .can_delete()
+            app.can_delete()
                 .then_some(Message::Command(Command::Delete)),
         );
     let delete: Element<'_, Message> = if chosen && !app.files.can_delete() {
@@ -227,7 +226,16 @@ fn check<'a>(app: &App, i: usize) -> Option<Element<'a, Message>> {
     })
 }
 
-fn entry_row<'a>(app: &'a App, i: usize, e: &'a PhoneEntry, wide: bool) -> Element<'a, Message> {
+fn date(app: &App, e: &PhoneEntry) -> Option<String> {
+    format::when(e.time_ms).map(|w| w.column(app.military))
+}
+
+pub(super) fn entry_row<'a>(
+    app: &'a App,
+    i: usize,
+    e: &'a PhoneEntry,
+    wide: bool,
+) -> Element<'a, Message> {
     // A small picture stays while others are selected, so that the next one can be picked by it.
     let shown = preview(app, i, e);
     let checked = app.files.hover == Some(i) || app.files.selected.contains(&i);
@@ -242,12 +250,18 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a PhoneEntry, wide: bool) -> Eleme
     } else {
         format::size(e.size)
     };
-    let when = format::when(e.time_ms)
-        .map(|w| w.column(app.military))
-        .unwrap_or_default();
+    let when = date(app, e).unwrap_or_default();
+    let name: Element<'a, Message> = if wide {
+        ui::line(text::body(&e.name)).into()
+    } else {
+        column::with_capacity(2)
+            .push(ui::line(text::body(&e.name)))
+            .push(ui::line(text::caption(when.clone())))
+            .into()
+    };
     let line = columns(
         lead,
-        ui::line(text::body(&e.name)).into(),
+        name,
         text::caption(size).into(),
         wide.then(|| text::caption(when).into()),
     )
@@ -272,7 +286,20 @@ fn cell<'a>(app: &'a App, i: usize, e: &'a PhoneEntry) -> Element<'a, Message> {
             .class(theme::Container::Card);
         layers = layers.push(container(backed).width(Length::Fill));
     }
-    let name = ui::line(text::body(&e.name)).align_x(cosmic::iced::alignment::Horizontal::Center);
+    // Camera files are named by numbers, so their date says more; the name is in the tooltip.
+    let dated = (app.files.in_camera() && crate::gallery::kind(&e.name).is_some() && !e.folder)
+        .then(|| date(app, e))
+        .flatten();
+    let center = cosmic::iced::alignment::Horizontal::Center;
+    let name: Element<'a, Message> = match dated {
+        Some(when) => widget::tooltip(
+            ui::line(text::body(when)).align_x(center),
+            text::body(&e.name),
+            widget::tooltip::Position::Bottom,
+        )
+        .into(),
+        None => ui::line(text::body(&e.name)).align_x(center).into(),
+    };
     let inner = column::with_capacity(2)
         .spacing(sp.space_xxs)
         .padding(sp.space_xxs)
@@ -284,6 +311,15 @@ fn cell<'a>(app: &'a App, i: usize, e: &'a PhoneEntry) -> Element<'a, Message> {
 
 /// Only the lines in view are built, with room for the others above and below.
 fn list<'a>(app: &'a App, wide: bool) -> Element<'a, Message> {
+    if app.files.entries.is_empty() {
+        let words = if app.files.folder_empty() {
+            fl!("folder-empty")
+        } else {
+            fl!("no-results")
+        };
+        let note = container(text::body(words)).center(Length::Fill);
+        return with_menu(app, note.into());
+    }
     let sp = theme::spacing();
     let files = &app.files;
     let visible = files.visible();
@@ -321,11 +357,22 @@ fn list<'a>(app: &'a App, wide: bool) -> Element<'a, Message> {
         .id(FILE_LIST.clone())
         .on_scroll(|v| Message::Scrolled(v.absolute_offset().y, v.bounds().height))
         .height(Length::Fill);
+    working(app, list.into())
+}
+
+/// Entries that can be dragged out, with the menu of the right button and a press beside them
+/// that deselects.
+pub(super) fn working<'a>(app: &'a App, list: Element<'a, Message>) -> Element<'a, Message> {
     let load = app.drag.as_ref().and_then(|d| d.load.clone());
     let list = widget::mouse_area(list).on_press(Message::RowNone);
     let list = ui::drag::source(list, load);
+    with_menu(app, list)
+}
+
+/// `content` with the menu of the right button.
+fn with_menu<'a>(app: &'a App, content: Element<'a, Message>) -> Element<'a, Message> {
     let folder = app.files.cursor.and_then(|i| app.files.entries.get(i));
-    let items = vec![
+    let mut items = vec![
         if app.preview_target().is_some() {
             widget::menu::Item::Button(Command::Preview.words(), None, Command::Preview)
         } else {
@@ -336,19 +383,47 @@ fn list<'a>(app: &'a App, wide: bool) -> Element<'a, Message> {
         } else {
             widget::menu::Item::ButtonDisabled(Command::Open.words(), None, Command::Open)
         },
-        widget::menu::Item::Button(
-            Command::CopyToComputer.words(),
-            None,
-            Command::CopyToComputer,
-        ),
+        if app.connected().is_some() && !app.files.selected.is_empty() && !app.copying() {
+            widget::menu::Item::Button(
+                Command::CopyToComputer.words(),
+                None,
+                Command::CopyToComputer,
+            )
+        } else {
+            widget::menu::Item::ButtonDisabled(
+                Command::CopyToComputer.words(),
+                None,
+                Command::CopyToComputer,
+            )
+        },
         widget::menu::Item::Divider,
-        if app.files.can_delete() {
+        if app.connected().is_some() {
+            widget::menu::Item::Button(Command::NewFolder.words(), None, Command::NewFolder)
+        } else {
+            widget::menu::Item::ButtonDisabled(Command::NewFolder.words(), None, Command::NewFolder)
+        },
+        if app.connected().is_some() && app.files.renamable().is_some() {
+            widget::menu::Item::Button(Command::Rename.words(), None, Command::Rename)
+        } else {
+            widget::menu::Item::ButtonDisabled(Command::Rename.words(), None, Command::Rename)
+        },
+        if app.can_delete() {
             widget::menu::Item::Button(Command::Delete.words(), None, Command::Delete)
         } else {
             widget::menu::Item::ButtonDisabled(Command::Delete.words(), None, Command::Delete)
         },
     ];
-    widget::context_menu(list, Some(widget::menu::items(&app.menu_keys, items)))
+    // The downloads card has files only, and no place to make a folder in.
+    if app.files.downloads {
+        items.retain(|item| {
+            !matches!(
+                item,
+                widget::menu::Item::Button(_, _, Command::Open | Command::NewFolder)
+                    | widget::menu::Item::ButtonDisabled(_, _, Command::Open | Command::NewFolder)
+            )
+        });
+    }
+    widget::context_menu(content, Some(widget::menu::items(&app.menu_keys, items)))
         .on_surface_action(Message::Surface)
         .into()
 }
@@ -367,7 +442,7 @@ fn layout_button<'a>(app: &App) -> Element<'a, Message> {
         .into()
 }
 
-fn kept<'a>(app: &'a App) -> Element<'a, Message> {
+pub(super) fn kept<'a>(app: &'a App) -> Element<'a, Message> {
     let sp = theme::spacing();
     let mut col = column::with_capacity(app.files.kept.len() + 1)
         .spacing(sp.space_xxxs)
@@ -444,9 +519,11 @@ pub fn view<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
             .push(actions(app, d))
             .into()
     };
-    let mut body = column::with_capacity(5)
-        .spacing(sp.space_xxs)
-        .push(container(head).padding([0, sp.space_s]));
+    let mut body = column::with_capacity(6).spacing(sp.space_xxs);
+    if app.search_form() == search::Form::Line && app.searchable() {
+        body = body.push(container(ui::search_field(app)).padding([0, sp.space_s]));
+    }
+    body = body.push(container(head).padding([0, sp.space_s]));
     if !app.files.kept.is_empty() {
         body = body.push(kept(app));
     }
@@ -459,13 +536,7 @@ pub fn view<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
     if !app.files.grid {
         body = body.push(titles);
     }
-    let rows: Element<'a, Message> = if app.files.entries.is_empty() {
-        container(text::body(fl!("folder-empty")))
-            .center(Length::Fill)
-            .into()
-    } else {
-        list(app, wide)
-    };
+    let rows = list(app, wide);
     let folder = Some(app.files.path.clone());
     body = body.push(named::alone(
         container(if d.reachable {
@@ -476,15 +547,31 @@ pub fn view<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
         .height(Length::Fill)
         .class(ui::overview::drop_look(app.dropping)),
     ));
-    if app.deleting.contains(&d.id) {
-        body = body.push(container(text::caption(fl!("deleting"))).padding([0, sp.space_s]));
+    for row in under_way(app, d) {
+        body = body.push(container(row).padding([0, sp.space_s]));
     }
+    ui::card(body.height(Length::Fill))
+        .padding([sp.space_xs, 0])
+        .height(Length::Fill)
+        .into()
+}
+
+/// What is being deleted, copied, sent or fetched to look at, for this phone.
+pub(super) fn under_way<'a>(app: &'a App, d: &'a Device) -> Vec<Element<'a, Message>> {
     let copies = app
         .transfers
         .iter()
         .filter(|t| !t.sending && !t.look && t.device == d.id);
-    for row in copies.map(ui::copy_row).chain(ui::send_row(app, &d.id)) {
-        body = body.push(container(row).padding([0, sp.space_s]));
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    // Once there is a row that counts, the words alone go.
+    let counted = app.transfers.iter().any(|t| t.delete && t.device == d.id);
+    if app.deleting.contains(&d.id) && !counted {
+        rows.push(text::caption(fl!("deleting")).into());
+    }
+    rows.extend(copies.map(ui::copy_row));
+    if app.view_open() == View::Files {
+        // The Overview has this one in its card for sending.
+        rows.extend(ui::send_row(app, &d.id));
     }
     if let Some(looking) = app.looking.as_ref().filter(|l| l.slow) {
         let done = app
@@ -493,11 +580,7 @@ pub fn view<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
             .find(|t| t.look && t.device == d.id && t.total > 0)
             .map(|t| (t.done as f64 / t.total as f64) as f32);
         let words = fl!("preview-coming", name = looking.name.clone());
-        let row = ui::under_way(words, done, Message::CancelLook);
-        body = body.push(container(row).padding([0, sp.space_s]));
+        rows.push(ui::under_way(words, done, Message::CancelLook));
     }
-    ui::card(body.height(Length::Fill))
-        .padding([sp.space_xs, 0])
-        .height(Length::Fill)
-        .into()
+    rows
 }

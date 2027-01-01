@@ -5,7 +5,7 @@ use crate::keys::Command;
 use crate::model::Device;
 use crate::{fl, ui};
 use cosmic::iced::{Alignment, Background, Color, Length};
-use cosmic::widget::{button, column, container, row, text};
+use cosmic::widget::{self, button, column, container, row, text};
 use cosmic::{Element, Theme, theme};
 
 /// Below this width the button of the header moves under the name.
@@ -72,24 +72,30 @@ fn tab<'a>(view: View, label: String, open: View) -> Element<'a, Message> {
 
 fn head<'a>(d: &Device, width: f32) -> Element<'a, Message> {
     let sp = theme::spacing();
-    let state = if d.reachable {
-        match d.battery {
-            Some(p) => fl!("head-connected-battery", percent = p.to_string()),
-            None => fl!("status-connected"),
-        }
+    let state = match d.battery {
+        Some(p) if d.reachable => fl!("head-connected-battery", percent = p.to_string()),
+        _ if d.reachable => fl!("status-connected"),
+        _ => fl!("head-away"),
+    };
+    let mut status = row::with_capacity(3)
+        .spacing(sp.space_xxs)
+        .align_y(Alignment::Center)
+        .push(dot(d.reachable));
+    // What to do about a phone that is away stands on the line that says so, and the rest of it
+    // in the tooltip, so that nothing below moves when the phone goes or comes.
+    status = if d.reachable {
+        status.push(text::caption(state))
     } else {
-        fl!("status-away")
+        status.push(widget::tooltip(
+            ui::line(text::caption(state)),
+            container(text::body(fl!("away-hint"))).max_width(320.0),
+            widget::tooltip::Position::Bottom,
+        ))
     };
     let who = column::with_capacity(2)
         .width(Length::Fill)
         .push(ui::line(text::title2(d.name.clone())))
-        .push(
-            row::with_capacity(2)
-                .spacing(sp.space_xxs)
-                .align_y(Alignment::Center)
-                .push(dot(d.reachable))
-                .push(text::caption(state)),
-        );
+        .push(status);
     let find = button::standard(Command::FindPhone.words())
         .leading_icon(ui::bell())
         .on_press_maybe(d.reachable.then_some(Message::Command(Command::FindPhone)));
@@ -129,14 +135,11 @@ pub fn view<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
         View::Overview => sp.space_m - sp.space_xs,
         View::Files => sp.space_m,
     };
-    let mut top = column::with_capacity(3)
+    let top = column::with_capacity(3)
         .spacing(sp.space_s)
         .padding([0, sp.space_m])
-        .push(head(d, width));
-    if !d.reachable {
-        top = top.push(text::body(fl!("away-hint")));
-    }
-    let top = top.push(tabs);
+        .push(head(d, width))
+        .push(tabs);
     column::with_capacity(2)
         .spacing(sp.space_xs)
         .push(top)

@@ -102,7 +102,7 @@ impl Core {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn paired_only(&self, id: &str) -> Result<(), CoreError> {
+    pub(crate) fn paired_only(&self, id: &str) -> Result<(), CoreError> {
         match self.inner.trust.get(id) {
             Some(_) => Ok(()),
             None => Err(CoreError("device is not paired".into())),

@@ -20,6 +20,6 @@ Recommends: avahi-utils
 Suggests: cosmic-ext-previewer
 Description: phone connection for the COSMIC(TM) desktop
  Heliograph connects an Android phone that runs the KDE Connect app. It
- copies new photos to the computer, shares copied text, sends and receives
- files, shows the phone's files, and makes the phone ring. It comes with a
- panel applet.
+ copies new photos to the computer, shows the phone's notifications and
+ files, shares copied text, sends and receives files, and makes the phone
+ ring. It comes with a panel applet.

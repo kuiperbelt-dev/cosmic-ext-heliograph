@@ -6,6 +6,7 @@ use crate::{packet, share, store};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const KEPT: usize = 50;
@@ -32,6 +33,10 @@ pub struct HistoryEntry {
 pub(crate) struct History {
     path: PathBuf,
     entries: Mutex<Vec<HistoryEntry>>,
+    /// The file lags behind `entries`; set and cleared while that lock is held.
+    unsaved: AtomicBool,
+    /// Held from copying `entries` to the end of the write, so an older list never lands last.
+    writing: Mutex<()>,
 }
 
 impl History {
@@ -44,6 +49,8 @@ impl History {
         History {
             path,
             entries: Mutex::new(entries),
+            unsaved: AtomicBool::new(false),
+            writing: Mutex::new(()),
         }
     }
 
@@ -51,8 +58,18 @@ impl History {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn save(&self, entries: &[HistoryEntry]) {
+    /// Writes the list if the file lags behind it, and waits for a write under way. It blocks.
+    pub(crate) fn save(&self) {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = {
+            let entries = self.lock();
+            if !self.unsaved.swap(false, Ordering::Relaxed) {
+                return;
+            }
+            entries.clone()
+        };
         if let Err(e) = store::write_json(&self.path, &entries) {
+            self.unsaved.store(true, Ordering::Relaxed);
             cosmic_ext_log::warning!(
                 "unsaved",
                 "The list of what was sent could not be saved: {}",
@@ -72,8 +89,9 @@ impl Core {
         {
             let mut entries = self.inner.history.lock();
             entries.clear();
-            self.inner.history.save(&entries);
+            self.inner.history.unsaved.store(true, Ordering::Relaxed);
         }
+        self.save_history();
         self.emit(Event::HistoryChanged);
     }
 
@@ -116,8 +134,20 @@ impl Core {
             entries.push(entry);
             let over = entries.len().saturating_sub(KEPT);
             entries.drain(..over);
-            self.inner.history.save(&entries);
+            self.inner.history.unsaved.store(true, Ordering::Relaxed);
         }
+        self.save_history();
         self.emit(Event::HistoryChanged);
+    }
+
+    /// Writes off the calling thread; during and after `shutdown`, on it.
+    fn save_history(&self) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if !*self.inner.stop.borrow() => {
+                let core = self.clone();
+                runtime.spawn_blocking(move || core.inner.history.save());
+            }
+            _ => self.inner.history.save(),
+        }
     }
 }

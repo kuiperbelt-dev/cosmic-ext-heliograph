@@ -10,6 +10,7 @@ use heliograph_core::packet::{self, Packet};
 use heliograph_core::{Core, Event, PhoneDelete};
 use rig::{Rig, start_with};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -111,12 +112,12 @@ async fn a_file_on_the_phone_is_never_overwritten_or_left_half() {
 
     rig.core.send_file(rig.id(), &source).await.unwrap();
     assert_eq!(outcome(&mut rig).await, Ok(()));
-    assert_eq!(names(&download), ["Lease (2).pdf", "lease.pdf"]);
+    assert_eq!(names(&download), ["Lease (1).pdf", "lease.pdf"]);
     assert_eq!(
         fs::read(download.join("lease.pdf")).unwrap(),
         b"the old one"
     );
-    assert_eq!(fs::read(download.join("Lease (2).pdf")).unwrap(), new);
+    assert_eq!(fs::read(download.join("Lease (1).pdf")).unwrap(), new);
 
     // The connection breaks in the middle: nothing gets the file's name.
     {
@@ -128,7 +129,7 @@ async fn a_file_on_the_phone_is_never_overwritten_or_left_half() {
     assert!(outcome(&mut rig).await.is_err());
     let left = names(&download);
     let visible: Vec<&String> = left.iter().filter(|n| !n.starts_with('.')).collect();
-    assert_eq!(visible, ["Lease (2).pdf", "lease.pdf"]);
+    assert_eq!(visible, ["Lease (1).pdf", "lease.pdf"]);
 
     // The next send also removes what the broken one could not.
     connected(&rig).await;
@@ -136,7 +137,7 @@ async fn a_file_on_the_phone_is_never_overwritten_or_left_half() {
     assert_eq!(outcome(&mut rig).await, Ok(()));
     assert_eq!(
         names(&download),
-        ["Lease (2).pdf", "Lease (3).pdf", "lease.pdf"]
+        ["Lease (1).pdf", "Lease (2).pdf", "lease.pdf"]
     );
     assert_eq!(
         rig.phone
@@ -147,6 +148,53 @@ async fn a_file_on_the_phone_is_never_overwritten_or_left_half() {
             .load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_arrives_whole_beside_one_of_the_same_name() {
+    let mut rig = Rig::new(|_| {}).await;
+    connected(&rig).await;
+    let download = rig.dir.path().join("phone-download");
+    fs::create_dir(download.join("trip")).unwrap();
+    fs::write(download.join("trip/notes.txt"), b"the phone's").unwrap();
+    let source = rig.dir.path().join("Trip");
+    fs::create_dir_all(source.join("day one/empty")).unwrap();
+    fs::write(source.join("notes.txt"), b"ours").unwrap();
+    fs::write(source.join("day one/a.jpg"), b"a picture").unwrap();
+    std::os::unix::fs::symlink(rig.dir.path(), source.join("door")).unwrap();
+
+    rig.core.send_file(rig.id(), &source).await.unwrap();
+    assert_eq!(outcome(&mut rig).await, Ok(()));
+    assert_eq!(names(&download), ["Trip (1)", "trip"]);
+    assert_eq!(names(&download.join("trip")), ["notes.txt"]);
+    assert_eq!(
+        fs::read(download.join("trip/notes.txt")).unwrap(),
+        b"the phone's"
+    );
+    let sent = download.join("Trip (1)");
+    assert_eq!(names(&sent), ["day one", "notes.txt"]);
+    assert_eq!(names(&sent.join("day one")), ["a.jpg", "empty"]);
+    assert_eq!(fs::read(sent.join("notes.txt")).unwrap(), b"ours");
+    assert_eq!(fs::read(sent.join("day one/a.jpg")).unwrap(), b"a picture");
+    rig.untouched();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_with_an_unreadable_file_arrives_once_without_it() {
+    let mut rig = Rig::new(|_| {}).await;
+    connected(&rig).await;
+    let download = rig.dir.path().join("phone-download");
+    let source = rig.dir.path().join("Trip");
+    fs::create_dir(&source).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(source.join(name), name).unwrap();
+    }
+    fs::set_permissions(source.join("b.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+
+    rig.core.send_file(rig.id(), &source).await.unwrap();
+    assert_eq!(outcome(&mut rig).await, Ok(()));
+    assert_eq!(names(&download), ["Trip"]);
+    assert_eq!(names(&download.join("Trip")), ["a.txt", "c.txt"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -207,11 +255,11 @@ async fn a_copy_from_the_phone_never_overwrites_or_leaves_the_chosen_folder() {
     assert_eq!(done.expect("the copy ends"), (2, 2));
     assert_eq!(
         names(&chosen),
-        ["album", "album (2)", "lease (2).pdf", "lease.pdf"]
+        ["album", "album (1)", "lease (1).pdf", "lease.pdf"]
     );
-    assert_eq!(names(&chosen.join("album (2)")), ["a.txt"]);
+    assert_eq!(names(&chosen.join("album (1)")), ["a.txt"]);
     assert_eq!(
-        fs::read(chosen.join("lease (2).pdf")).unwrap(),
+        fs::read(chosen.join("lease (1).pdf")).unwrap(),
         b"the phone's"
     );
     assert!(names(&outside).is_empty());
@@ -243,6 +291,23 @@ async fn listing_cannot_leave_the_phones_storage() {
         let refused = rig.core.list_phone_folder(rig.id(), path, false).await;
         assert_eq!(refused.unwrap_err().0, "outside", "{path}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renaming_onto_a_taken_name_leaves_both_files() {
+    let rig = Rig::new(|_| {}).await;
+    connected(&rig).await;
+    let download = rig.dir.path().join("phone-download");
+    fs::write(download.join("a.txt"), b"one").unwrap();
+    fs::write(download.join("b.txt"), b"two").unwrap();
+    let a = format!("{}/a.txt", standin::DOWNLOAD);
+    for name in ["b.txt", "B.TXT"] {
+        let refused = rig.core.rename_on_phone(rig.id(), &a, name).await;
+        assert_eq!(refused.unwrap_err().0, "exists", "{name}");
+    }
+    assert_eq!(names(&download), ["a.txt", "b.txt"]);
+    assert_eq!(fs::read(download.join("a.txt")).unwrap(), b"one");
+    assert_eq!(fs::read(download.join("b.txt")).unwrap(), b"two");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

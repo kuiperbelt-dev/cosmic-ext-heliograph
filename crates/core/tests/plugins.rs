@@ -131,7 +131,7 @@ async fn a_file_from_the_phone_lands_in_downloads_and_a_second_one_gets_a_number
     let src = phone.dir.path().join("photo.jpg");
     let data = pattern(3_000_000);
     std::fs::write(&src, &data).unwrap();
-    for expected in ["photo.jpg", "photo (2).jpg"] {
+    for expected in ["photo.jpg", "photo (1).jpg"] {
         phone
             .core
             .send_file(desktop.core.device_id(), &src)
@@ -151,7 +151,7 @@ async fn a_file_from_the_phone_lands_in_downloads_and_a_second_one_gets_a_number
         .collect();
     assert_eq!(
         names,
-        HashSet::from(["photo.jpg".to_string(), "photo (2).jpg".to_string()])
+        HashSet::from(["photo.jpg".to_string(), "photo (1).jpg".to_string()])
     );
 }
 

@@ -24,6 +24,9 @@ pub const T_SHARE: &str = "kdeconnect.share.request";
 pub const T_SFTP: &str = "kdeconnect.sftp";
 pub const T_SFTP_REQUEST: &str = "kdeconnect.sftp.request";
 pub const T_FIND_PHONE: &str = "kdeconnect.findmyphone.request";
+pub const T_NOTIFICATION: &str = "kdeconnect.notification";
+pub const T_NOTIFICATION_REQUEST: &str = "kdeconnect.notification.request";
+pub const T_NOTIFICATION_REPLY: &str = "kdeconnect.notification.reply";
 
 /// Packet types this program understands, in each direction.
 pub const INCOMING: &[&str] = &[
@@ -33,6 +36,7 @@ pub const INCOMING: &[&str] = &[
     T_CLIPBOARD_CONNECT,
     T_SHARE,
     T_SFTP,
+    T_NOTIFICATION,
 ];
 pub const OUTGOING: &[&str] = &[
     T_PING,
@@ -42,6 +46,8 @@ pub const OUTGOING: &[&str] = &[
     T_SHARE,
     T_SFTP_REQUEST,
     T_FIND_PHONE,
+    T_NOTIFICATION_REQUEST,
+    T_NOTIFICATION_REPLY,
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

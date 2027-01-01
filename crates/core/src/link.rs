@@ -192,6 +192,7 @@ impl Core {
         self.emit(Event::DevicesChanged);
         if trusted {
             self.watch_pictures(&info.device_id);
+            self.ask_notifications(&info.device_id);
         }
         Some(conn)
     }
@@ -288,6 +289,7 @@ impl Core {
             }
             packet::T_SHARE => self.on_share(id, &p),
             packet::T_SFTP => self.on_sftp(id, p),
+            packet::T_NOTIFICATION => self.on_notification(id, &p),
             _ => {}
         }
     }

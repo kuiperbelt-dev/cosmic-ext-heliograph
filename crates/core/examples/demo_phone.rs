@@ -3,7 +3,7 @@
 //! daemon starts, and announces itself to the daemon's UDP port.
 //!
 //! demo_phone --state-dir DIR --dir DIR --target 127.0.0.1:PORT [--name NAME] [--away NAME]
-//!     [--refuse] [--big MB] [--slow]
+//!     [--refuse] [--big MB] [--slow] [--slow-changes] [--unposted]
 
 // The stand-in is the tests' phone; the demo uses a part of it.
 #[allow(dead_code)]
@@ -11,6 +11,7 @@
 mod standin;
 
 use heliograph_core::packet::{self, Packet};
+use md5::Digest;
 use serde_json::json;
 use standin::Standin;
 use std::fs;
@@ -204,6 +205,93 @@ fn fill(dir: &Path, big: u64) -> (PathBuf, PathBuf, PathBuf) {
     (storage, camera, download)
 }
 
+/// A round badge, as an app's icon.
+fn badge() -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(96, 96, |x, y| {
+        let (dx, dy) = (x as f32 - 48.0, y as f32 - 48.0);
+        match (dx * dx + dy * dy).sqrt() {
+            r if r < 14.0 => image::Rgba([255, 255, 255, 255]),
+            r if r < 46.0 => image::Rgba([214, 122, 66, 255]),
+            _ => image::Rgba([0, 0, 0, 0]),
+        }
+    });
+    let mut png = Cursor::new(vec![]);
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("a picture");
+    png.into_inner()
+}
+
+/// What the made-up phone shows: a message to reply to, one with an icon, a group and a silent one.
+fn notifications() -> Vec<(serde_json::Value, Option<Vec<u8>>)> {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("a clock")
+        .as_millis() as u64;
+    let body = |id: &str, app: &str, title: &str, text: &str, minutes: u64| {
+        json!({
+            "id": id, "appName": app, "title": title, "text": text, "isClearable": true,
+            "silent": true, "time": (now - minutes * 60_000).to_string(),
+        })
+    };
+    let mut sam = body(
+        "demo-1",
+        "Messages",
+        "Sam Rivera",
+        "Are we still on for six?",
+        4,
+    );
+    sam["requestReplyId"] = "reply-1".into();
+    sam["conversation"] = json!([{"sender": "Sam Rivera", "content": "Are we still on for six?"}]);
+    let mut door = body(
+        "demo-2",
+        "Doorbell",
+        "Front door",
+        "Somebody is at the door",
+        23,
+    );
+    let icon = badge();
+    // The MD5 of the badge, which is how the app names an icon.
+    door["payloadHash"] = format!("{:x}", md5::Md5::digest(&icon)).into();
+    let mut crew = body(
+        "demo-3",
+        "Messages",
+        "Trail crew",
+        "Alex: bring the long saw",
+        55,
+    );
+    crew["groupName"] = "Trail crew".into();
+    crew["requestReplyId"] = "reply-3".into();
+    let mail = body("demo-4", "Mail", "Trail association", "Minutes of June", 90);
+    let mail2 = body("demo-5", "Mail", "Alex Kim", "Photos from Sunday", 130);
+    let mail3 = body(
+        "demo-6",
+        "Mail",
+        "Library",
+        "Two books are due on Friday",
+        200,
+    );
+    let plan = body("demo-7", "Calendar", "Dentist", "Tomorrow at 9:30", 240);
+    let plain = [crew, mail, mail2, mail3, plan].map(|n| (n, None));
+    [(sam, None), (door, Some(icon))]
+        .into_iter()
+        .chain(plain)
+        .collect()
+}
+
+/// A new message that can be answered.
+fn message(text: &str) -> serde_json::Value {
+    let (title, text) = text.split_once('|').unwrap_or(("Alex Kim", text));
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("a clock")
+        .as_millis() as u64;
+    json!({
+        "id": format!("demo-{now}"), "appName": "Messages", "title": title, "text": text,
+        "isClearable": true, "silent": false, "time": now.to_string(), "requestReplyId": "reply-9",
+    })
+}
+
 /// The trust entry of a paired phone, as the daemon stores it.
 fn trust(state: &Path, id: &str, name: &str, cert_der: &[u8], address: Option<SocketAddr>) {
     let trusted = state.join("trusted");
@@ -222,6 +310,9 @@ async fn main() {
     let (mut state, mut dir, mut target) = (None, None, None);
     let (mut name, mut away) = ("Galaxy Z Flip".to_string(), None);
     let (mut refuse, mut slow, mut big) = (false, false, 0u64);
+    let mut slow_changes = false;
+    let mut unposted = false;
+    let mut many = 0;
     while let Some(k) = a.next() {
         match k.as_str() {
             "--state-dir" => state = a.next().map(PathBuf::from),
@@ -230,7 +321,10 @@ async fn main() {
             "--name" => name = a.next().unwrap_or(name),
             "--away" => away = a.next(),
             "--refuse" => refuse = true,
+            "--unposted" => unposted = true,
+            "--many" => many = a.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             "--slow" => slow = true,
+            "--slow-changes" => slow_changes = true,
             "--big" => big = a.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             _ => panic!("unknown option {k}"),
         }
@@ -251,9 +345,22 @@ async fn main() {
         ctl.storage = storage;
         ctl.download = download;
         ctl.camera_takes = true;
+        if !unposted {
+            ctl.notifications = notifications();
+            for n in 0..many {
+                let text = format!("Message {n}|Number {n} of many");
+                let mut more = message(&text);
+                more["id"] = format!("many-{n}").into();
+                more["appName"] = format!("App {}", n % 9).into();
+                ctl.notifications.push((more, None));
+            }
+        }
         ctl.refuse = refuse;
         if slow {
             ctl.read_delay = Duration::from_millis(30);
+        }
+        if slow_changes {
+            ctl.change_delay = Duration::from_millis(30);
         }
     }
     let port = phone.start(SocketAddr::from(([127, 0, 0, 1], 0))).await;
@@ -296,6 +403,18 @@ async fn main() {
                     json!({"url": "https://example.org/trail-map"}),
                 ));
             }
+        }
+        // A file named `allow` in the phone's folder gives it the permission to send notifications.
+        let allow = dir.join("allow");
+        if allow.exists() {
+            let _ = fs::remove_file(&allow);
+            phone.ctl.lock().unwrap().notifications = notifications();
+        }
+        // A file named `post` in the phone's folder is a message that arrives now.
+        let post = dir.join("post");
+        if let Ok(text) = fs::read_to_string(&post) {
+            let _ = fs::remove_file(&post);
+            phone.send(Packet::new("kdeconnect.notification", message(text.trim())));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

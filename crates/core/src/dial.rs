@@ -201,10 +201,11 @@ impl Core {
         if networks.is_some_and(|n| !find::may_dial(n, &trusted.networks, addr.ip())) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        let at = (id.to_string(), addr);
         {
             let mut st = self.lock();
             let linked = st.devices.get(id).is_some_and(|d| d.link.is_some());
-            if linked || !st.connecting.insert(id.to_string()) {
+            if linked || !st.connecting.insert(at.clone()) {
                 return Ok(());
             }
         }
@@ -218,7 +219,7 @@ impl Core {
             outgoing: vec![],
         };
         let opened = self.open_out(&info, addr.ip(), Some(Pin::Cert(cert))).await;
-        self.lock().connecting.remove(id);
+        self.lock().connecting.remove(&at);
         let (tls, cert) = opened?;
         // The device may have connected to us meanwhile, or been unpaired.
         let wanted = self.inner.trust.get(id).is_some()

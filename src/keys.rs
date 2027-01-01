@@ -12,12 +12,17 @@ use crate::fl;
 pub enum Command {
     AddPhone,
     SendFiles,
+    SendFolder,
+    CopyFolderFromComputer,
     FindPhone,
     Quit,
     CopyToComputer,
     Preview,
     SelectAll,
     Delete,
+    Search,
+    Rename,
+    NewFolder,
     Sidebar,
     Overview,
     Files,
@@ -30,6 +35,9 @@ pub enum Command {
     OpenFile,
     CopyFile,
     ShowFile,
+    /// The app of the notification last pressed with the right button.
+    ListApp,
+    NeverApp,
     Up,
     Previous,
     Next,
@@ -61,6 +69,15 @@ impl menu::Action for Command {
 
 impl Command {
     /// Whether holding its key does it again and again: only what moves the keyboard.
+    /// Whether it moves through the list by rows.
+    pub fn walks(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            Previous | Next | ExtendPrevious | ExtendNext | PageUp | PageDown
+        )
+    }
+
     pub fn repeats(self) -> bool {
         use Command::*;
         matches!(
@@ -85,12 +102,17 @@ impl Command {
         match self {
             Command::AddPhone => fl!("menu-add-phone"),
             Command::SendFiles => fl!("menu-send-files"),
+            Command::SendFolder => fl!("menu-send-folder"),
+            Command::CopyFolderFromComputer => fl!("menu-copy-folder-from-computer"),
             Command::FindPhone => fl!("find-phone"),
             Command::Quit => fl!("menu-quit"),
             Command::CopyToComputer => fl!("menu-copy-to-computer"),
             Command::Preview => fl!("menu-preview"),
             Command::SelectAll => fl!("menu-select-all"),
             Command::Delete => fl!("menu-delete"),
+            Command::Search => fl!("menu-search"),
+            Command::Rename => fl!("menu-rename"),
+            Command::NewFolder => fl!("menu-new-folder"),
             Command::Sidebar => fl!("menu-sidebar"),
             Command::Overview => fl!("overview"),
             Command::Files => fl!("files"),
@@ -102,6 +124,8 @@ impl Command {
             Command::OpenFile => fl!("open"),
             Command::CopyFile => fl!("copy"),
             Command::ShowFile => fl!("show-in-files"),
+            Command::ListApp => fl!("notification-list-app"),
+            Command::NeverApp => fl!("notification-never-app"),
             Command::Up => fl!("key-up"),
             Command::Previous => fl!("key-previous"),
             Command::Next => fl!("key-next"),
@@ -145,7 +169,11 @@ pub fn sections() -> Vec<(String, Vec<(String, &'static str)>)> {
     vec![
         (
             fl!("menu-file"),
-            rows(&[(AddPhone, "Ctrl+N"), (Quit, "Ctrl+Q")]),
+            rows(&[
+                (AddPhone, "Ctrl+N"),
+                (NewFolder, "Ctrl+Shift+N"),
+                (Quit, "Ctrl+Q"),
+            ]),
         ),
         (
             fl!("menu-edit"),
@@ -153,6 +181,8 @@ pub fn sections() -> Vec<(String, Vec<(String, &'static str)>)> {
                 (Preview, "Space, Enter"),
                 (CopyToComputer, "Ctrl+S"),
                 (SelectAll, "Ctrl+A"),
+                (Search, "Ctrl+F"),
+                (Rename, "F2"),
                 (Delete, "Delete"),
             ]),
         ),
@@ -185,12 +215,15 @@ pub fn binds() -> HashMap<KeyBind, Command> {
     use Command::*;
     let ch = |c: &str| Key::Character(c.into());
     let named = Key::Named;
-    let table: [(&[Modifier], Key, Command); 30] = [
+    let table: [(&[Modifier], Key, Command); 33] = [
         (&[Ctrl], ch("n"), AddPhone),
         (&[Ctrl], ch("q"), Quit),
         (&[Ctrl], ch("s"), CopyToComputer),
         (&[Ctrl], ch("a"), SelectAll),
         (&[], named(Named::Delete), Delete),
+        (&[Ctrl], ch("f"), Search),
+        (&[], named(Named::F2), Rename),
+        (&[Ctrl, Shift], ch("n"), NewFolder),
         (&[], named(Named::F9), Sidebar),
         (&[Ctrl], ch("1"), Overview),
         (&[Ctrl], ch("2"), Files),

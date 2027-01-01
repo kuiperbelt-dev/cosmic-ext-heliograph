@@ -3,6 +3,7 @@
 use crate::browse::PhoneDelete;
 use crate::clipboard::ClipboardSwitches;
 use crate::core::{Core, CoreError, Event};
+use crate::notifications::Choice;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -116,8 +117,9 @@ impl Api {
         Ok(kind.to_string())
     }
 
-    /// Returns the transfer's number. `folder` is a folder on the phone, or empty for the camera
-    /// folder or Download by the kind of file.
+    /// Returns the transfer's number. `path` is a file or a folder; `folder` is a folder on the
+    /// phone, or empty for the camera folder or Download by the kind of file (Download for a
+    /// folder).
     async fn send_file(&self, id: &str, path: &str, folder: &str) -> fdo::Result<u64> {
         let folder = Some(folder).filter(|f| !f.is_empty());
         self.core
@@ -207,6 +209,18 @@ impl Api {
         Ok((done.deleted, done.kept))
     }
 
+    /// Renames a file or folder of the phone within its folder. Never replaces anything.
+    async fn rename_on_phone(&self, id: &str, path: &str, name: &str) -> fdo::Result<()> {
+        let done = self.core.rename_on_phone(id, path, name).await;
+        done.map_err(failed)
+    }
+
+    /// Makes a folder named `name` in `folder` of the phone.
+    async fn new_phone_folder(&self, id: &str, folder: &str, name: &str) -> fdo::Result<()> {
+        let done = self.core.new_phone_folder(id, folder, name).await;
+        done.map_err(failed)
+    }
+
     /// The path on this computer of a read-only copy of a file of the phone, to look at.
     /// The call lasts until the copy is here; it is one of `Transfers` meanwhile.
     async fn fetch_to_look(&self, id: &str, path: &str) -> fdo::Result<String> {
@@ -259,6 +273,95 @@ impl Api {
             .await
     }
 
+    /// What a phone shows, newest first, also while it is away: `n` (t), `app`, `title`, `text`,
+    /// `group` (s), `conversation` (a(ss), sender and text), `time` (x, ms since 1970), `silent`,
+    /// `clearable`, `can_reply`, `answered` (b), `icon` (s, a name for `NotificationIcon`).
+    async fn notifications(&self, id: &str) -> Vec<HashMap<String, OwnedValue>> {
+        self.core
+            .notifications(id)
+            .into_iter()
+            .map(|n| {
+                HashMap::from([
+                    ("n".to_string(), ov(n.number)),
+                    ("app".to_string(), ov(n.app)),
+                    ("title".to_string(), ov(n.title)),
+                    ("text".to_string(), ov(n.text)),
+                    ("group".to_string(), ov(n.group)),
+                    ("conversation".to_string(), ov(n.conversation)),
+                    ("time".to_string(), ov(n.time_ms)),
+                    ("silent".to_string(), ov(n.silent)),
+                    ("clearable".to_string(), ov(n.clearable)),
+                    ("can_reply".to_string(), ov(n.can_reply)),
+                    ("answered".to_string(), ov(n.answered)),
+                    ("icon".to_string(), ov(n.icon)),
+                ])
+            })
+            .collect()
+    }
+
+    /// A PNG, empty when there is none by that name.
+    async fn notification_icon(&self, id: &str, icon: &str) -> Vec<u8> {
+        let icon = self.core.notification_icon(id, icon);
+        icon.map(|i| i.to_vec()).unwrap_or_default()
+    }
+
+    async fn remove_notification(&self, id: &str, n: u64) -> fdo::Result<()> {
+        self.core.remove_notification(id, n).map_err(failed)
+    }
+
+    async fn clear_notifications(&self, id: &str) -> fdo::Result<u32> {
+        self.core.clear_notifications(id).map_err(failed)
+    }
+
+    async fn reply_notification(
+        &self,
+        id: &str,
+        n: u64,
+        title: &str,
+        group: &str,
+        text: &str,
+    ) -> fdo::Result<()> {
+        self.core
+            .reply_notification(id, n, title, group, text)
+            .map_err(failed)
+    }
+
+    /// A paired phone's: `show`, `text` (b), `apps` (a(ss), name and `popup`, `list` or `never`).
+    async fn notification_settings(&self, id: &str) -> fdo::Result<HashMap<String, OwnedValue>> {
+        let id = id.to_string();
+        let s = self.on_disk(move |c| c.notification_settings(&id)).await?;
+        let apps: Vec<(String, String)> = s
+            .apps
+            .into_iter()
+            .map(|(app, choice)| (app, choice.as_str().to_string()))
+            .collect();
+        Ok(HashMap::from([
+            ("show".to_string(), ov(s.show)),
+            ("text".to_string(), ov(s.text)),
+            ("apps".to_string(), ov(apps)),
+        ]))
+    }
+
+    async fn set_notification_settings(&self, id: &str, show: bool, text: bool) -> fdo::Result<()> {
+        self.core
+            .set_notification_settings(id, show, text)
+            .map_err(failed)
+    }
+
+    async fn set_notification_app(&self, id: &str, app: &str, choice: &str) -> fdo::Result<()> {
+        let choice =
+            Choice::parse(choice).ok_or_else(|| fdo::Error::InvalidArgs("not a choice".into()))?;
+        self.core
+            .set_notification_app(id, app, choice)
+            .map_err(failed)
+    }
+
+    /// The notification whose popup was clicked, once: the phone's id, empty for none, and its
+    /// number.
+    async fn take_shown_notification(&self) -> (String, u64) {
+        self.core.take_shown_notification()
+    }
+
     /// Where received files go from now on; an empty path goes back to the default folder.
     async fn set_download_dir(&self, path: &str) -> fdo::Result<()> {
         let path = PathBuf::from(path);
@@ -269,7 +372,8 @@ impl Api {
     }
 
     /// Transfers under way, oldest first: `transfer` (t), `device` (s), `sending` (b), `name` (s),
-    /// `done`, `total` (t, 0 until known), `look` (b: fetched only to look at).
+    /// `done`, `total` (t, 0 until known), `look` (b: fetched only to look at), `delete` (b:
+    /// deleting on the phone, counted in files and folders; `CancelCopy` stops it).
     async fn transfers(&self) -> Vec<HashMap<String, OwnedValue>> {
         self.core
             .transfers()
@@ -283,6 +387,7 @@ impl Api {
                     ("done".to_string(), ov(t.done)),
                     ("total".to_string(), ov(t.total)),
                     ("look".to_string(), ov(t.look)),
+                    ("delete".to_string(), ov(t.delete)),
                     ("file".to_string(), ov(t.files.0)),
                     ("files".to_string(), ov(t.files.1)),
                 ])
@@ -329,7 +434,8 @@ impl Api {
         self.core.announce().await;
     }
 
-    /// A paired phone's picture copying: `on` (b), `folder` (s), `older` (b).
+    /// A paired phone's picture copying: `on` (b), `folder` (s), `older` (b), `offer` (b, the
+    /// question whether to copy is still open; `SetPictureSync` answers it).
     async fn picture_settings(&self, id: &str) -> fdo::Result<HashMap<String, OwnedValue>> {
         let id = id.to_string();
         let s = self.on_disk(move |c| c.picture_settings(&id)).await?;
@@ -340,6 +446,7 @@ impl Api {
                 ov(s.folder.to_string_lossy().into_owned()),
             ),
             ("older".to_string(), ov(s.older)),
+            ("offer".to_string(), ov(s.offer)),
         ]))
     }
 
@@ -437,6 +544,8 @@ impl Api {
     #[zbus(signal)]
     async fn file_sent(emitter: &SignalEmitter<'_>, id: &str, name: &str) -> zbus::Result<()>;
     #[zbus(signal)]
+    async fn left_out(emitter: &SignalEmitter<'_>, id: &str, count: u32) -> zbus::Result<()>;
+    #[zbus(signal)]
     async fn file_failed(emitter: &SignalEmitter<'_>, id: &str, reason: &str) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn file_progress(
@@ -459,6 +568,15 @@ impl Api {
     ) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn clipboard_settings_changed(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn notifications_changed(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn notification_settings_changed(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+    ) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn show_notification(emitter: &SignalEmitter<'_>, id: &str, n: u64) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn history_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
     #[zbus(signal)]
@@ -522,6 +640,7 @@ pub async fn serve(core: Core, address: Option<&str>) -> zbus::Result<zbus::Conn
                     Api::file_received(em, id, &path.to_string_lossy()).await
                 }
                 Event::FileSent { id, name } => Api::file_sent(em, id, name).await,
+                Event::LeftOut { id, count } => Api::left_out(em, id, *count).await,
                 Event::FileFailed {
                     id,
                     name: Some(_),
@@ -546,6 +665,15 @@ pub async fn serve(core: Core, address: Option<&str>) -> zbus::Result<zbus::Conn
                     Api::clipboard_settings_changed(em, id).await
                 }
                 Event::HistoryChanged => Api::history_changed(em).await,
+                Event::NotificationsChanged { id } => Api::notifications_changed(em, id).await,
+                Event::NotificationSettingsChanged { id } => {
+                    Api::notification_settings_changed(em, id).await
+                }
+                Event::ShowNotification { id, number } => {
+                    Api::show_notification(em, id, *number).await
+                }
+                // The popups are the daemon's own.
+                Event::NotificationPopup { .. } | Event::NotificationGone { .. } => Ok(()),
                 Event::PictureSettingsChanged { id } => Api::picture_settings_changed(em, id).await,
                 Event::PictureProgress {
                     id,

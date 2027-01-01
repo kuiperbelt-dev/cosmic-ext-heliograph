@@ -2,11 +2,12 @@
 
 use crate::app::{App, Message};
 use crate::format;
-use crate::model::ClipboardSettings;
+use crate::model::{ClipboardSettings, NoteSettings};
 use crate::{fl, say};
 use cosmic::iced::Length;
 use cosmic::widget::{self, button, column, settings, text};
 use cosmic::{Element, theme};
+use cosmic_ext_parts::files_menu::State;
 
 /// A name with an optional second line, and the control at the right.
 pub(super) fn line<'a>(
@@ -30,6 +31,51 @@ pub(super) fn switch<'a>(
     set: Option<impl Fn(bool) -> Message + 'a>,
 ) -> Element<'a, Message> {
     widget::toggler(on).on_toggle_maybe(set).into()
+}
+
+/// The choices for an app's notifications, as the daemon names them.
+const CHOICES: [&str; 3] = ["popup", "list", "never"];
+
+fn notifications<'a>(sections: &mut Vec<Element<'a, Message>>, n: &'a NoteSettings) {
+    let (show, texts) = (n.show, n.text);
+    sections.push(
+        settings::section()
+            .title(fl!("notifications"))
+            .add(line(
+                fl!("notifications-show"),
+                None,
+                switch(show, Some(move |v| Message::SetNotes(v, texts))),
+            ))
+            .add(line(
+                fl!("notifications-text"),
+                Some(fl!("notifications-text-off")),
+                switch(texts, show.then_some(move |v| Message::SetNotes(show, v))),
+            ))
+            .into(),
+    );
+    if !n.apps.is_empty() {
+        let rows = n.apps.iter().fold(
+            settings::section().title(fl!("notifications-apps")),
+            |section, (app, choice)| {
+                let words = vec![
+                    fl!("notifications-popup"),
+                    fl!("notifications-list"),
+                    fl!("notifications-never"),
+                ];
+                let chosen = CHOICES.iter().position(|c| c == choice);
+                let name = app.clone();
+                let pick = widget::dropdown(words, chosen, move |i| {
+                    Message::SetNoteApp(name.clone(), CHOICES[i.min(2)])
+                });
+                section.add(line(app.clone(), None, pick))
+            },
+        );
+        sections.push(rows.into());
+        sections.push(text::caption(fl!("notifications-appears")).into());
+    } else if show {
+        // The computer cannot see that the phone has not been allowed to send them.
+        sections.push(text::caption(fl!("notifications-allow")).into());
+    }
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -77,7 +123,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .into(),
         );
     }
-    if let (Some(_), Some(c)) = (phone, &app.phone.clipboard) {
+    let notes = app
+        .note_settings
+        .as_ref()
+        .filter(|n| phone.is_some_and(|d| d.id == n.0));
+    let clipboard = (phone, &app.phone.clipboard);
+    if let (Some(_), Some(c)) = clipboard {
         let usable = c.error.is_empty();
         let set = |on: bool, change: fn(&mut ClipboardSettings, bool)| {
             let settings = c.clone();
@@ -114,6 +165,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         sections.push(section.into());
     }
+    if let Some((_, n)) = notes {
+        notifications(&mut sections, n);
+    }
     let mut computer = settings::section().add(line(
         fl!("received-files"),
         Some(format::folder(&app.download_dir)),
@@ -125,6 +179,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
             fl!("show-in-panel"),
             None,
             switch(shown, Some(Message::ShowInPanel)),
+        ));
+    }
+    if let Some(state) = app.in_files {
+        let unreadable = state == State::Unreadable;
+        computer = computer.add(line(
+            fl!("files-menu"),
+            unreadable.then(|| fl!("files-menu-unreadable")),
+            switch(
+                state == State::On,
+                (!unreadable).then_some(Message::ShowInFiles),
+            ),
         ));
     }
     sections.push(computer.into());

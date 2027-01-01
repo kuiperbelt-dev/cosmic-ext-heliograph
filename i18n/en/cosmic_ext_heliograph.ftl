@@ -8,6 +8,7 @@ status-away = Not connected
 status-not-paired = Not paired
 status-requested = Waiting for the phone
 status-incoming = Pairing request
+head-away = Not connected. Open KDE Connect on the phone
 away-hint = Open KDE Connect on the phone. If this happens often, allow it to run in the background in the phone's battery settings.
 not-with-this-phone = Not available with this phone
 
@@ -36,7 +37,7 @@ pairing-requested = If the phone shows the same code, accept there within 30 sec
 pairing-incoming = Accept only if the phone shows the same code.
 
 overview = Overview
-files = Files
+files = Phone files
 find-phone = Find my phone
 ringing = Ringing { $name }
 not-ringing = Not ringing?
@@ -48,6 +49,9 @@ not-ringing-body =
 
 pictures = Pictures
 copy-new-pictures = Copy new pictures
+not-now = Not now
+downloads-title = Downloads on the phone
+all-files = All files
 pictures-go-to = New pictures go to { $folder }
 show-in-files = Show in Files
 pictures-none = No new pictures yet
@@ -77,6 +81,7 @@ link-sent = Link sent
 text-sent = Text sent
 sent = { $name } sent
 shared-from = From { $name }
+notification-from = { $app }, { $phone }
 picture-copied = { $name }, copied
 files-shared = { $count ->
     [one] 1 file
@@ -90,6 +95,36 @@ send-partly = { $sent } sent, { $failed } could not be sent
 sending-count = Sending { $at } of { $total }
 copied = Copied
 picture-not-copied = The picture could not be copied
+
+notifications = Notifications
+clear = Clear
+clear-all = Clear all
+clear-these = Clear these
+more-of-app = { $count } more
+reply = Reply
+answered = Answered
+newer-message = New: { $text }
+note-app-time = { $app }, { $time }
+reply-other-conversation = This is another conversation now. Press Reply to answer it.
+reply-not-sent = Your reply was not sent. { $reason }
+app-list-only = { $app }: list only, no popups
+notifications-show = Show phone notifications
+notifications-text = Show the text in popups
+notifications-text-off = Off: only the name of the app
+notifications-apps = Apps
+notifications-popup = Popup
+notifications-list = List only
+notifications-never = Never
+notifications-appears = An app appears here after its first notification.
+notifications-allow = None yet? In KDE Connect on the phone, open this computer and allow Notification sync.
+notification-list-app = Only list this app
+notification-never-app = Never show this app
+notification-error-gone = That notification is no longer on the phone.
+notification-error-not-clearable = That notification cannot be cleared.
+notification-error-no-reply = That notification cannot be answered now.
+notification-error-answered = It has been answered already.
+notification-error-empty = Write a reply first.
+notification-error-long = The reply is too long.
 
 recent = Recent
 recent-none = Nothing sent or received yet
@@ -121,7 +156,27 @@ column-size = Size
 column-changed = Changed
 loading = Loading…
 deleting = Deleting…
+deleting-count = Deleting { $at } of { $total }
+delete-stopped = { $count ->
+    [0] Deleting stopped, nothing was deleted
+    [one] Deleting stopped, 1 item deleted
+   *[other] Deleting stopped, { $count } items deleted
+}
+left-out = { $count ->
+    [one] 1 item was left out: a link, a special file or one that could not be read
+   *[other] { $count } items were left out: links, special files or files that could not be read
+}
 folder-empty = Empty folder
+no-results = No results
+search-placeholder = Search this folder
+rename-title = Rename
+rename = Rename
+new-folder-title = New folder
+create = Create
+name-label = Name
+name-slash = A name cannot contain / or \
+name-dots = This name is not allowed
+name-long = This name is too long
 files-away = Files show when the phone is connected
 try-again = Try again
 copy-done = { $count ->
@@ -151,9 +206,9 @@ delete-folders-title = { $count ->
 }
 delete-items-title = Delete { $count } items from the phone?
 delete-body = { $names } can't be restored.
-delete-contents = { $count ->
-    [one] What is in the folder is deleted too.
-   *[other] What is in the folders is deleted too.
+delete-body-folders = { $count ->
+    [one] { $names } can't be restored. What is in the folder is deleted too.
+   *[other] { $names } can't be restored. What is in the folders is deleted too.
 }
 names-and = { $names } and { $last }
 names-and-more = { $names } and { $count } more
@@ -180,7 +235,7 @@ received-files = Received files
 
 close = Close
 shortcuts-title = Keyboard shortcuts
-about-comments = Your phone on your computer
+about-comments = Android phone companion
 source-code = Source code
 send-feedback = Send feedback
 
@@ -190,6 +245,12 @@ show-pictures = Show pictures
 open-app = Open { $name }
 no-phone = No phone added
 show-in-panel = Show in panel
+files-menu = Send to phone in the file manager's menu
+files-menu-unreadable = The list of actions in Files cannot be read
+files-menu-failed = The menu in Files could not be changed
+send-to-which = Send to which phone?
+send-no-phone = No phone is connected
+sent-to = Sent to { $phone }
 panel-failed = The panel could not be changed
 
 menu-file = File
@@ -197,11 +258,17 @@ menu-edit = Edit
 menu-view = View
 menu-add-phone = Add a phone…
 menu-send-files = Send files…
+menu-send-folder = Send folder…
+menu-copy-folder-from-computer = Copy folder from computer…
 menu-quit = Quit
 menu-select-all = Select all
 menu-copy-to-computer = Copy to computer
 menu-preview = Preview
 menu-delete = Delete…
+menu-search = Search…
+search-tooltip = Search… (Ctrl+F)
+menu-rename = Rename…
+menu-new-folder = New folder…
 menu-sidebar = Sidebar
 menu-refresh = Refresh
 menu-sort = Sort by
@@ -268,6 +335,7 @@ send-error-server = The phone could not save the file. It may be out of space.
 send-error-source = The file cannot be read.
 send-error-source-changed = The file changed while it was being sent.
 send-error-too-many-names = The phone already has too many files with this name.
+send-error-too-many = The folder holds too many files to send at once.
 send-error-canceled = Sending was canceled.
 send-error-not-a-file = Only files can be sent.
 send-error-cannot-receive = The phone cannot receive files.
@@ -281,8 +349,8 @@ phone-files-error-wrong-host-key = The phone's file server is not the paired pho
 phone-files-error-connection = The connection to the phone broke.
 phone-files-error-outside = That is not in the phone's storage.
 phone-files-error-not-found = That is no longer on the phone.
-phone-files-error-denied = The phone did not allow it to be read.
-phone-files-error-server = The phone could not read it.
+phone-files-error-denied = The phone did not allow it.
+phone-files-error-server = The phone could not do it.
 phone-files-error-folder-missing = The folder to copy into is not there.
 phone-files-error-folder-denied = The folder cannot be written to.
 phone-files-error-disk-full = The disk is full.
@@ -296,3 +364,4 @@ phone-files-error-protected = This is one of the phone's own folders, which cann
 phone-files-error-changed = It changed on the phone after it was listed, so it was kept.
 phone-files-error-not-empty = The folder is not empty.
 phone-files-error-bad-name = Its name cannot be handled.
+phone-files-error-exists = A file or folder with this name is already there.

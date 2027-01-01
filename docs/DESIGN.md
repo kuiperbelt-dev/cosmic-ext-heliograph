@@ -75,27 +75,37 @@ it. After the computer sleeps, the old links are dropped. `--bind-only` and the 
   camera folder's files of the same size are read and compared, up to the first difference, the one with the same
   name and time first. Equal content counts, whatever the name or date.
   Without a `DCIM/Camera` folder they go into `Download`. The data goes into `.heliograph-<our id, 8>-<random>.part`; when all of it is there and the size
-  matches, it is renamed to the file's name, or `name (2).ext`, `(3)` and so on. Names are compared without case.
+  matches, it is renamed to the file's name, or `name (1).ext`, `(2)` and so on. Names are compared without case.
   A file on the phone is never replaced (the rename refuses). A failed or canceled send removes the part; one left
   behind by a lost connection is removed by the next send.
 - The protocol's own way (we listen on a payload port) is used only when the phone itself opened the connection,
   so it is known to reach us, and it offers no file server or the SFTP way failed.
+- **Folders** (`send_folder.rs`) go over SFTP only, into the given folder or Download, never the camera album. The
+  folder is listed here first, without following links (32 deep, 100,000 entries at most; links, pipes, devices,
+  unusable names, and what cannot be read or changes while it is sent are counted and left out, told by `LeftOut`
+  before `FileSent`). It gets a new folder on the phone
+  (`name (1)` when taken), so nothing is merged. Each file is written as a `.part` beside that folder, then renamed
+  into it. Progress is bytes of all of it, with the file under way of how many. A failed send is tried again whole.
 - **Find my phone** sends `kdeconnect.findmyphone.request`.
 
 ## The phone's files
 
-`browse.rs`. Looking through a paired Android phone's storage, copying from it and deleting on it. Nothing on the
-phone is renamed and no folder is made; the only other writing to the phone is sending a file.
+`browse.rs`. Looking through a paired Android phone's storage, copying from it, and deleting, renaming and making
+folders on it. The only other writing to the phone is sending a file.
 
+- A new name is a plain file name that is not blank and that nothing else in the folder has, without regard to
+  case. The server's rename and mkdir refuse a taken name too. What delete protects cannot be renamed. A change of
+  case alone goes by way of `(renaming) <old name>`, numbered when taken, which is what stays if the connection is
+  lost in between.
 - A path is used only when it is one of the storage roots in the phone's SFTP offer or below one, with no empty,
   `.` or `..` part. An empty path is `Download`.
 - One SFTP connection is kept for listing and closed 30 s after its last use. A copy has a connection of its own.
 - A copy takes chosen files and folders, with what is in them (32 folders deep, 100,000 entries at most), into a
   folder on this computer, the download folder unless another is chosen. Links on the phone are skipped. Hidden
   files inside folders are left out unless asked for.
-- Names from the phone must be plain file names. A chosen folder becomes a new folder (`name (2)` when the name is
+- Names from the phone must be plain file names. A chosen folder becomes a new folder (`name (1)` when the name is
   taken), so nothing is merged or written through a link that was there. A file is written to a hidden
-  `.heliograph-<random>.part`, gets the phone's time, then its name or `name (2).ext`; nothing is replaced.
+  `.heliograph-<random>.part`, gets the phone's time, then its name or `name (1).ext`; nothing is replaced.
 - A copy does not enter the picture record: the picture folder still gets those pictures.
 - Each chosen item that arrived is one entry in the list of the last 50.
 - A canceled or broken copy removes the part and keeps the files that are complete.
@@ -109,6 +119,8 @@ Deleting cannot be undone (SFTP has no trash):
   spaces at the end of a name, do not get around this.
 - A link is removed as a link. A path that goes through a link is refused (`outside`).
 - A folder with something in it needs the `contents` flag. What is inside is not compared one by one.
+- A deletion is one of `Transfers` (`delete`), counted in files and folders, which `CancelCopy` stops. What is not
+  deleted by then is kept with the code `canceled`.
 - The answer lists every path deleted, also inside folders, and every path kept with its code. A broken
   connection keeps the rest (`connection`).
 - Deletions are not in the list of the last 50, and do not change the picture record.
@@ -215,11 +227,48 @@ time, direction and device. Text the clipboard carries by itself is not in it, a
 as `kdeconnect.clipboard` (the packet is the same whether a button was tapped or not). Nothing in it is ever
 opened by the daemon.
 
+## Notifications (Android)
+
+`notifications.rs` (daemon), `src/notify.rs` (popups). The phone's side is KDE Connect's "Notification sync".
+
+- On connecting, on pairing, and when the switch is turned on, `kdeconnect.notification.request` asks for what the
+  phone shows. It sends each as a `kdeconnect.notification`, then new and changed ones by itself, and `isCancel` for a
+  removed one. There is no end marker and no answer at all from a phone without notification access: entries not sent
+  again within 10 s of the request are dropped. While the phone is away its list stays.
+- Title, text and conversation are kept in memory only. They are never written or logged, and D-Bus signals carry only
+  "changed". `notifications/<id>.json` holds two switches (`show`, `text`, both on unless stored otherwise) and, per
+  app name seen, the choice made (`popup`, `list`, `never`, or none). Unpairing removes it.
+- Without a choice, a notification the phone marks silent is listed only, any other also gets a popup. The app marks
+  as silent what was there before it was asked, updates that ask to alert once, and, with its option "only if the
+  screen is off", everything while the phone is in use. It does not pass on a silent notification channel.
+- What the phone posted before it was asked raises no popup. An unchanged one raises none again (the app sends a new
+  reply id and time each time, which do not count), and one whose newest line is the reply just sent raises none.
+- A popup goes through the daemon's one notification connection, without sound, replaced when the notification
+  changes and closed when it is removed. With `text` off it has the app's name only. A click starts the window and
+  emits `ShowNotification`.
+- A reply goes to the phone's latest reply id for that notification, at most once: the entry is then `answered` until
+  something new arrives in it. The protocol has no receipt, so a reply handed to a link that is dying is marked sent. The app showing the reply back is not new, once, and not
+  when the words come from the sender who was answered.
+- Removing sends `{"cancel": <id>}`; it needs the phone connected.
+- Limits: 100 notifications and 200 apps per phone, 4,000 characters of text, the last 20 messages of a conversation,
+  300 notifications and 6 popup alerts per 10 s. Invisible and direction-changing characters are removed; popup
+  bodies are escaped.
+- Icons: a payload on the phone's port, at most 256 KiB, a PNG of at most 512 px a side whose MD5 is the
+  `payloadHash`; 4 MiB per phone, in memory. The app sends an icon's bytes only when it changes for a notification,
+  so after a restart of the daemon some entries have none.
+  Every icon that comes is read, also one that is here already or belongs to an app that is never shown: the app
+  holds one of its 25 ports for it, for 10 s if nobody connects. Four are read at once; one that waits 8 s for its
+  turn, or whose phone is gone by then, is given up.
+- No loop: notifications of an app named "Heliograph" are dropped, and our popups carry the hint that makes KDE
+  Connect on this computer keep them from phones.
+
 ## Pictures (Android)
 
 `photos.rs` (settings, record, the check), `pictures.rs` (one copy), `sftp.rs` (the phone's files, read only).
 
-- Off until turned on for a phone. Turned on, only pictures and videos taken from then on are copied; "fetch the
+- Off until turned on for a phone. A new pairing sets `offer` in the record, and setting the switch either way
+  clears it. A record without it counts as answered.
+- Turned on, only pictures and videos taken from then on are copied; "fetch the
   older ones" adds the rest and can be canceled. The status says how many are left out.
 - A picture the phone gives no time or size for is counted as failed. One dated ahead of the clock is copied at
   once. The phone's clock is measured again from each answer about its files.
@@ -278,7 +327,7 @@ opened by the daemon.
 - Devices that are not paired: at most 32 are connected, 8 from one address; a line is at most 64 KB; more than 6 pair
   requests a minute from one address are ignored.
 - Received files go to the Downloads folder of `user-dirs.dirs`; a name with a path separator, `.`/`..` or a control character is refused; a
-  taken name gets ` (2)`; at least 1 GB of the disk stays free; the file is written as a hidden `.heliograph-<random>.part` and renamed when the announced
+  taken name gets ` (1)`; at least 1 GB of the disk stays free; the file is written as a hidden `.heliograph-<random>.part` and renamed when the announced
   size has arrived.
 
 ## Packets
@@ -291,6 +340,9 @@ opened by the daemon.
 | `kdeconnect.clipboard`, `.clipboard.connect` | both | see "Copied text"; also the `ClipboardReceived` signal and `SendClipboard` method |
 | `kdeconnect.share.request` | both | file: received into Downloads (`FileReceived`); text and links become `TextShared` and `UrlShared` signals and are never opened; `SendText` sends them |
 | `kdeconnect.findmyphone.request` | us to phone | `RingPhone` method |
+| `kdeconnect.notification` | phone to us | see "Notifications" |
+| `kdeconnect.notification.request` | us to phone | asks for what is shown, or with `cancel` removes one |
+| `kdeconnect.notification.reply` | us to phone | `ReplyNotification` method |
 
 ## D-Bus API
 
@@ -311,7 +363,7 @@ window also starts it itself when nobody owns the name. At login `/etc/xdg/autos
 | `RequestBattery` | `s` id | |
 | `SendClipboard` | `s` id, `s` text | |
 | `SendText` | `s` id, `s` text | `s` `link` or `text`, what it was sent as |
-| `SendFile` | `s` id, `s` path, `s` folder | `t`, the transfer's number; `FileProgress` and then `FileSent` or `FileFailed` follow. `folder` is a folder on the phone, or empty |
+| `SendFile` | `s` id, `s` path, `s` folder | `t`, the transfer's number; `FileProgress` and then `FileSent` or `FileFailed` follow. `path` is a file or a folder; `folder` is a folder on the phone, or empty |
 | `CancelSend` | `t` transfer | ends with `FileFailed` "canceled" |
 | `RingPhone` | `s` id | |
 | `ListPhoneFolder` | `s` id, `s` path, `b` hidden | `s` path, `as` storage roots, `aa{sv}` entries: `name` (s), `folder` (b), `size` (t), `time` (x, ms since 1970), `phone_time` (u); folders first |
@@ -319,10 +371,12 @@ window also starts it itself when nobody owns the name. At login `/etc/xdg/autos
 | `PhoneFolder` | `s` id, `b` hidden | `s` the folder here that shows the phone's storage (see "Dragging files out"); `no-fuse` without `fusermount3` or `/dev/fuse`, `mount-failed` when mounting fails |
 | `PhonePreview` | `s` id, `s` path | `ay` a small picture, empty when there is none, `u` the EXIF orientation to show it with (0: the bytes say it) |
 | `DeleteFromPhone` | `s` id, `a(stu)` path, size, phone_time, `b` contents | `as` deleted paths, `a(ss)` kept paths with a code |
+| `RenameOnPhone` | `s` id, `s` path, `s` name | renames within the folder; nothing is replaced |
+| `NewPhoneFolder` | `s` id, `s` folder, `s` name | makes a folder |
 | `FetchToLook` | `s` id, `s` path | `s` the path of the read-only copy here; answers when it is complete. An error is a code of the list below, or `not-a-file` |
 | `CancelLook` | `s` id | stops the phone's fetch; its call ends with `canceled` |
 | `CancelCopy` | `t` transfer | ends with `PhoneCopyFinished` "canceled" |
-| `Transfers` | | `aa{sv}` of what is under way, oldest first: `transfer` (t), `device` (s), `sending` (b), `name` (s: the first name), `done`, `total` (t, 0 until known), `look` (b: a `FetchToLook`) |
+| `Transfers` | | `aa{sv}` of what is under way, oldest first: `transfer` (t), `device` (s), `sending` (b), `name` (s: the first name), `done`, `total` (t, 0 until known), `look` (b: a `FetchToLook`), `delete` (b: a `DeleteFromPhone`) |
 | `SetDownloadDir` | `s` path | where received files go: an existing absolute folder, empty for the default. Kept in `received-in.json`; the folder gets a hidden marker file (`.heliograph.received`), and while that is not there (the folder is gone, or its drive is not mounted) the default is used |
 | `ClipboardSettings` | `s` id | `a{sv}`: `send`, `receive`, `passwords`, `pictures` (b), `error` (s: empty, `no-display` or `no-data-control`, i18n `clipboard-error-<code>`) |
 | `SetClipboardSettings` | `s` id, `b` send, `b` receive, `b` passwords, `b` pictures | |
@@ -330,12 +384,26 @@ window also starts it itself when nobody owns the name. At login `/etc/xdg/autos
 | `ClearHistory` | | |
 | `ConnectAddress` | `s` address | "host" or "host:port" (default 1716) of a phone on the local network: sends our identity there |
 | `Announce` | | sends our identity to the announce addresses now |
-| `PictureSettings` | `s` id | `a{sv}`: `on` (b), `folder` (s, year and month folders go below it; before the first switch-on, the default it would get), `older` (b, older pictures are being fetched) |
-| `SetPictureSync` | `s` id, `b` on | |
+| `PictureSettings` | `s` id | `a{sv}`: `on` (b), `folder` (s, year and month folders go below it; before the first switch-on, the default it would get), `older` (b, older pictures are being fetched), `offer` (b, the phone was just paired and the question whether to copy is still open) |
+| `SetPictureSync` | `s` id, `b` on | also answers the offer |
 | `SetPictureFolder` | `s` id, `s` path | an existing folder, absolute; empty goes back to the default |
 | `CheckPictures` | `s` id | looks for new pictures now |
 | `FetchOlderPictures`, `CancelOlderPictures` | `s` id | fetching needs the switch on |
 | `PictureStatus` | `s` id | `a{sv}`: the check under way (`busy` b, `done`, `total` u, `bytes_done`, `bytes_total` t) and the last one (`last_time` x in ms since 1970 or 0, `last_copied`, `last_failed` u, `error` s); `left_out` (u): pictures on the phone from before the switch was turned on that are not here |
+| `Notifications` | `s` id | `aa{sv}`, newest first, also while the phone is away: `n` (t: this daemon's number, the same while the phone shows it), `app`, `title`, `text`, `group` (s), `conversation` (`a(ss)` sender and text, oldest first), `time` (x, ms since 1970), `silent`, `clearable`, `can_reply`, `answered` (b), `icon` (s, empty for none) |
+| `NotificationIcon` | `s` id, `s` icon | `ay` a PNG, empty when there is none |
+| `RemoveNotification` | `s` id, `t` n | removes it on the phone too; only a clearable one |
+| `ClearNotifications` | `s` id | `u`, how many clearable ones were removed |
+| `ReplyNotification` | `s` id, `t` n, `s` title, `s` group, `s` text | `title` and `group` as `Notifications` gave them when the reply was begun; `changed` when they differ now, so a reply never reaches another conversation under the same notification. Returns when the reply is on its way. On an error nothing was sent |
+| `NotificationSettings` | `s` id | `a{sv}`: `show`, `text` (b), `apps` (`a(ss)` name and `popup`, `list` or `never`), by name |
+| `SetNotificationSettings` | `s` id, `b` show, `b` text | works while the phone is away |
+| `SetNotificationApp` | `s` id, `s` app, `s` choice | an app of the list; `never` drops its notifications |
+| `TakeShownNotification` | | `s` id, `t` n: the clicked popup's, once; empty id for none |
+
+The errors of `RemoveNotification`, `ClearNotifications` and `ReplyNotification` are, as the message:
+`device is not connected`, `notification-gone`, `not-clearable`, `changed`, `no-reply`, `already-answered`, `reply-empty`,
+`reply-too-long` (over 4,000 characters). Just after a phone reconnects, `can_reply` is false until it has sent the
+notification again.
 
 The picture methods need a paired device; they work while it is away. `error` is empty or one of these codes, each
 with its sentence in the i18n files as `pictures-error-<code>`:
@@ -355,17 +423,20 @@ The errors of `ListPhoneFolder` (as the message) and `PhoneCopyFinished`, and `f
 `CopyFromPhone`, are these codes, each with its sentence as `phone-files-error-<code>`: `phone-refused`,
 `no-answer`, `wrong-host-key`, `connection`, `outside` (not in the phone's storage), `not-found`, `denied`,
 `server`, `folder-missing`, `folder-denied`, `disk-full`, `disk`, `too-many`, `files-failed`, `canceled`, and
-for `DeleteFromPhone` `protected`, `changed`, `not-empty`, `bad-name`, and for `PhoneFolder` `no-fuse` and `mount-failed`.
+for `DeleteFromPhone` `protected`, `changed`, `not-empty`, `bad-name`, for `RenameOnPhone` and `NewPhoneFolder` `exists`, `protected` and
+`bad-name`, and for `PhoneFolder` `no-fuse` and `mount-failed`.
 
 Properties (read only): `DeviceId`, `DeviceName`, `Fingerprint`, `DownloadDir`.
 
 Signals: `DevicesChanged()`, `PairRequested(id, code)`, `Pinged(id, message)`, `ClipboardReceived(id, text)`,
 `TextShared(id, text)`, `UrlShared(id, url)`, `FileReceived(id, path)`, `FileSent(id, name)`,
-`FileFailed(id, reason)`, `FileProgress(id, transfer, done, total, file, files)`,
+`FileFailed(id, reason)`, `LeftOut(id, count)`, `FileProgress(id, transfer, done, total, file, files)`,
 `PhoneCopyFinished(id, transfer, copied, failed, error)`, `ClipboardSettingsChanged(id)`,
 `HistoryChanged()`, `PictureSettingsChanged(id)`, `PictureProgress(id, done, total, bytes_done, bytes_total)`
 (at each picture, and twice a second during a long one), `PicturesChecked(id, copied, failed, error)` (after every
-check). A client refreshes `ListDevices` on `DevicesChanged`.
+check), `NotificationsChanged(id)`, `NotificationSettingsChanged(id)` (also when an app is seen for the first time),
+`ShowNotification(id, n)` (a popup was clicked). A client refreshes `ListDevices` on `DevicesChanged`, and the
+notifications on `NotificationsChanged`.
 
 The `reason` of a failed send is a code with its sentence in the i18n files as `send-error-<code>`; a failed
 receive carries a short English text.
@@ -383,6 +454,11 @@ has its name, state, battery, "Find my phone" and two views:
 - Overview: the latest pictures from the picture folder on this computer (thumbnails made off the interface thread
   and never stored), sending a link, text or files, and the recent list. A link opens only on a click, and only http
   and https.
+- While pictures are not copied and the offer is answered, the five newest files of the phone's Download folder
+  stand in the place of the pictures. The card is a second listing with the Files view's rows, menu, keys and
+  dragging; `App::files` holds whichever of the two is on screen. It is asked for when the Overview opens, on
+  Refresh, when the phone comes back, after files were sent there, and when the window gets the keyboard again (at
+  most every 30 seconds), never on a timer.
 - Files: the phone's storage, with copying to the computer, sending into a folder and deleting after a question.
   Folders stand first. Within each, the newest come first; a column's title, or View > Sort by, sorts by it and a
   second time turns the order around. The choice is kept. Only the rows in view are built.
@@ -399,9 +475,28 @@ The files on their way to one phone are one row with one Cancel and one message 
 name the phone they were opened on or dropped on. An incoming pair request opens the Add page, which calls
 `Announce` when it opens and every 5 s while it is shown.
 
+The phone's notifications are a card on top of the Overview, three at most without "Show all"; with it the pictures
+take one row. `src/notes.rs` decides what stands there, for the window and the panel popup alike, and
+`src/ui/notes.rs` draws the entries. Under the pointer and with a reply open every entry keeps its place and new ones
+wait; while the pointer or typed text is below the card, it does not grow. A clicked popup is taken with
+`TakeShownNotification`, at start and on `ShowNotification`.
+
 Settings are a drawer and are saved by the daemon, except "Show in panel". The window rebuilds what it shows from the daemon on start; its
 own file, `$XDG_STATE_HOME/cosmic-ext-heliograph/window.json`, holds only its size, the last phone and view, the folder
 last shown of each phone, the order of the files and the list or grid choice.
+
+## Send to phone in the file manager
+
+`cosmic-ext-heliograph send FILE...` (`src/send.rs`) is a client of the daemon, which it starts when needed (by D-Bus
+activation, else as the window does). Every word after `send` is a file. With one paired phone connected it calls
+`SendFile` for each, waits until the transfers have left `Transfers`, and notifies when a call was refused, or when
+all arrived and it took more than 5 s. A transfer that fails on the way is told of by the daemon, or by the window
+when one is open. With several phones the window opens, or the open one is activated with the `send` action, and asks
+which. With none, a notification.
+
+The switch in Settings writes the entry `cosmic-ext-heliograph send %F` into the list of actions of COSMIC Files
+(`cosmic_ext_parts::files_menu`), which edits the person's text and leaves their entries byte for byte. Files starts
+it without waiting.
 
 ## The panel icon
 
@@ -411,7 +506,7 @@ before writing it and checking it after. Nothing else writes them.
 
 The popup shows one phone: the one chosen there, else a connected one, else the first. It has the name, state and
 battery, "Find", the other phones to change to, the last four pictures from the picture folder, "Send files…",
-"Send what I copied" (the clipboard's text as read when the popup opened, sent with `SendText`, so that a link
+the three newest notifications with reply, "Send what I copied" (the clipboard's text as read when the popup opened, sent with `SendText`, so that a link
 arrives as a link and the sending is in the list), "Show pictures" and "Open Heliograph". With no phone paired it has
 one line and "Add a phone…". The icon is dim while no phone is connected. The applet starts the daemon like the
 window does. A notification says how files sent from the popup ended. The daemon shows one for each text, link or file a
@@ -419,4 +514,4 @@ phone shares, with buttons to open or copy it; files that arrive within 10 s of 
 
 ## Not built
 
-The phone's notifications, messages and calls. A hint about the firewall. Choosing on which networks to look for phones.
+Messages and calls. A hint about the firewall. Choosing on which networks to look for phones.

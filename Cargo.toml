@@ -1,6 +1,6 @@
 [package]
 name = "cosmic-ext-heliograph"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "Phone connection for the COSMIC desktop, over the KDE Connect protocol"
@@ -23,6 +23,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Software renderer only: the GPU renderer starts later and uses more memory.
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["about", "a11y", "applet", "applet-token", "winit", "wayland", "tokio", "multi-window", "single-instance", "xdg-portal"] }
 futures = "0.3"
+# Searching the phone's files without regard to accents.
+unicode-normalization = "0.1"
 # The desktop's shared thumbnails: their names, and the time each was made for.
 md-5 = "0.10"
 png = "0.18"

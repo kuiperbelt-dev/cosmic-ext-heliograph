@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 const CHUNK: usize = 32 * 1024;
 /// Writes on the way at once, so the speed does not hang on the round trip.
@@ -27,9 +27,8 @@ pub(crate) const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 fn code(cause: Cause) -> &'static str {
     match cause {
         "phone-refused" | "no-answer" | "wrong-host-key" | "no-download-folder" | "denied"
-        | "source" | "source-changed" | "too-many-names" | "canceled" | "outside" | "no-folder" => {
-            cause
-        }
+        | "source" | "source-changed" | "too-many-names" | "too-many" | "canceled" | "outside"
+        | "no-folder" => cause,
         "server-error" | "no-such-file" => "server",
         _ => "connection",
     }
@@ -48,6 +47,8 @@ struct Running {
     part: String,
     /// The copy is only to look at.
     look: bool,
+    /// Deleting on the phone, counted in files and folders.
+    delete: bool,
 }
 
 #[derive(Default)]
@@ -87,6 +88,8 @@ pub struct TransferInfo {
     pub files: (u32, u32),
     /// A file fetched only to look at.
     pub look: bool,
+    /// Deleting on the phone; `done` and `total` count files and folders.
+    pub delete: bool,
 }
 
 /// What one transfer, to or from the phone, needs to report and to stop.
@@ -95,7 +98,16 @@ pub(crate) struct Transfer {
     pub(crate) id: String,
     pub(crate) number: u64,
     pub(crate) cancel: watch::Receiver<bool>,
-    part: String,
+    pub(crate) part: String,
+}
+
+/// `name`, or "name (1)" and so on: the first that is not in `taken`, which holds lower case names
+/// as the phone's storage does not tell names apart by case.
+pub(crate) fn free_name(name: &str, taken: &HashSet<String>) -> Result<String, Cause> {
+    share::numbers()
+        .map(|n| share::numbered(name, n))
+        .find(|n| !taken.contains(&n.to_lowercase()))
+        .ok_or("too-many-names")
 }
 
 impl Transfer {
@@ -111,6 +123,12 @@ impl Transfer {
     pub(crate) fn mark_look(&self) {
         if let Some(r) = self.core.inner.sends.lock().get_mut(&self.number) {
             r.look = true;
+        }
+    }
+
+    pub(crate) fn mark_delete(&self) {
+        if let Some(r) = self.core.inner.sends.lock().get_mut(&self.number) {
+            r.delete = true;
         }
     }
 
@@ -181,6 +199,7 @@ impl Core {
                 cancel: cancel_tx,
                 part: part.clone(),
                 look: false,
+                delete: false,
             },
         );
         Transfer {
@@ -192,8 +211,9 @@ impl Core {
         }
     }
 
-    /// Starts sending a file and returns the transfer's number. `FileSent` or `FileFailed`
-    /// follows. Without a folder on the phone, pictures go to its camera folder and the rest to
+    /// Starts sending a file or a folder and returns the transfer's number. `FileSent` or
+    /// `FileFailed` follows. A folder goes over the phone's file server only, into the given folder
+    /// or Download (see `send_folder.rs`). Without a folder on the phone, pictures go to its camera folder and the rest to
     /// Download, and a phone that offers no file server is sent the file the protocol's way, over
     /// a port here, only if it was the one to open the connection.
     pub async fn send_file(&self, id: &str, path: &Path) -> Result<u64, CoreError> {
@@ -217,13 +237,17 @@ impl Core {
         if self.inner.trust.get(id).is_none() {
             return Err(fail("device is not paired"));
         }
+        let meta = tokio::fs::metadata(path).await;
+        // The protocol's own way carries no folders.
+        if !serves_files && meta.as_ref().is_ok_and(|m| m.is_dir()) {
+            return Err(fail("phone-refused"));
+        }
         if !serves_files && (!incoming || to.is_some()) {
             return Err(fail("the phone cannot receive files from this computer"));
         }
-        let meta = tokio::fs::metadata(path)
-            .await
-            .map_err(|e| CoreError(e.to_string()))?;
-        if !meta.is_file() {
+        let meta = meta.map_err(|e| CoreError(e.to_string()))?;
+        let folder = meta.is_dir();
+        if !meta.is_file() && !folder {
             return Err(fail("not a file"));
         }
         let name = path
@@ -245,13 +269,15 @@ impl Core {
         tokio::spawn(async move {
             let core = t.core.clone();
             let size = meta.len();
-            let over_sftp = if serves_files {
+            let over_sftp = if folder {
+                t.folder_over_sftp(&path, &name, to.as_deref()).await
+            } else if serves_files {
                 t.over_sftp(&path, &name, size, to.as_deref()).await
             } else {
                 Err("unavailable")
             };
             let result = match over_sftp {
-                Err(cause) if incoming && to.is_none() && !t.canceled() => {
+                Err(cause) if !folder && incoming && to.is_none() && !t.canceled() => {
                     let mut stop = t.cancel.clone();
                     tokio::select! {
                         r = core.offer_on_port(&t.id, &path, &name, size) => {
@@ -269,7 +295,7 @@ impl Core {
                     core.emit(Event::FileSent { id: t.id, name });
                 }
                 Err(cause) => {
-                    cosmic_ext_log::error!("send-failed", "Sending a file failed: {cause}");
+                    cosmic_ext_log::error!("send-failed", "Sending to the phone failed: {cause}");
                     let cause = code(cause);
                     if cause != "canceled" {
                         core.add_unsent(&t.id, &path, to);
@@ -301,6 +327,7 @@ impl Core {
                 total: r.total,
                 files: r.files,
                 look: r.look,
+                delete: r.delete,
             })
             .collect();
         all.sort_by_key(|t| t.number);
@@ -327,7 +354,7 @@ impl Core {
 }
 
 /// The first storage's `sub` folder and the names in it.
-async fn folder(
+pub(crate) async fn folder(
     files: &PhoneFiles,
     roots: &[String],
     sub: &str,
@@ -403,6 +430,23 @@ async fn same_content(
 }
 
 impl Transfer {
+    /// Waits for one of the sends that may go to this phone at once, then connects to its files.
+    pub(crate) async fn files_to_send(
+        &self,
+    ) -> Result<(OwnedSemaphorePermit, PhoneFiles, Vec<String>), Cause> {
+        let mut stop = self.cancel.clone();
+        let slots = self.core.inner.sends.slots(&self.id);
+        let slot = tokio::select! {
+            s = slots.acquire_owned() => s.map_err(|_| "connection")?,
+            _ = stop.wait_for(|c| *c) => return Err("canceled"),
+        };
+        let (files, roots) = tokio::select! {
+            r = self.core.open_phone_files(&self.id) => r?,
+            _ = stop.wait_for(|c| *c) => return Err("canceled"),
+        };
+        Ok((slot, files, roots))
+    }
+
     async fn over_sftp(
         &self,
         path: &Path,
@@ -411,15 +455,7 @@ impl Transfer {
         to: Option<&str>,
     ) -> Result<(), Cause> {
         let mut stop = self.cancel.clone();
-        let slots = self.core.inner.sends.slots(&self.id);
-        let _slot = tokio::select! {
-            s = slots.acquire_owned() => s.map_err(|_| "connection")?,
-            _ = stop.wait_for(|c| *c) => return Err("canceled"),
-        };
-        let (files, roots) = tokio::select! {
-            r = self.core.open_phone_files(&self.id) => r?,
-            _ = stop.wait_for(|c| *c) => return Err("canceled"),
-        };
+        let (_slot, files, roots) = self.files_to_send().await?;
         let picture = pictures::is_picture(name);
         let (dir, names, camera) = if let Some(to) = to {
             let dir = browse::within(&roots, to).ok_or("outside")?;
@@ -465,7 +501,7 @@ impl Transfer {
     }
 
     /// Partly written files that an earlier send could not remove.
-    async fn remove_leftovers(&self, files: &PhoneFiles, dir: &str, names: &[String]) {
+    pub(crate) async fn remove_leftovers(&self, files: &PhoneFiles, dir: &str, names: &[String]) {
         let prefix = self.core.part_prefix();
         let running: HashSet<String> = self
             .core
@@ -482,30 +518,32 @@ impl Transfer {
         }
     }
 
-    async fn write_and_name(
+    /// Writes `source` into the new file `part` and returns the SHA-256 of what was sent. Progress
+    /// is told as `before` bytes and those of this file, of `total`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn write_part(
         &self,
         files: &PhoneFiles,
-        path: &Path,
-        dir: &str,
+        mut source: tokio::fs::File,
         part: &str,
         name: &str,
         size: u64,
-    ) -> Result<(), Cause> {
-        let mut source = tokio::fs::File::open(path).await.map_err(|_| "source")?;
+        (before, total): (u64, u64),
+        told: &mut Instant,
+    ) -> Result<String, Cause> {
         let handle = files.create(part).await?;
         let mut writes = FuturesUnordered::new();
         let (mut sent, mut done) = (0u64, 0u64);
-        let mut told = Instant::now();
         let mut hash = Sha256::new();
-        self.progress(0, size);
         loop {
             while sent < size && writes.len() < IN_FLIGHT {
                 let want = usize::try_from(size - sent).map_or(CHUNK, |n| n.min(CHUNK));
                 let mut chunk = vec![0; want];
-                source
-                    .read_exact(&mut chunk)
-                    .await
-                    .map_err(|_| "source-changed")?;
+                if source.read_exact(&mut chunk).await.is_err() {
+                    drop(writes);
+                    let _ = files.close(handle).await;
+                    return Err("source-changed");
+                }
                 hash.update(&chunk);
                 let (at, handle) = (sent, &handle);
                 sent += want as u64;
@@ -519,8 +557,8 @@ impl Transfer {
                 return Err("canceled");
             }
             if told.elapsed() >= PROGRESS_EVERY {
-                told = Instant::now();
-                self.progress(done, size);
+                *told = Instant::now();
+                self.progress(before + done, total);
             }
         }
         drop(writes);
@@ -537,9 +575,26 @@ impl Transfer {
             // still has the picture.
             let _ = files.set_mtime(part, taken).await;
         }
+        Ok(hex::encode(hash.finalize()))
+    }
+
+    async fn write_and_name(
+        &self,
+        files: &PhoneFiles,
+        path: &Path,
+        dir: &str,
+        part: &str,
+        name: &str,
+        size: u64,
+    ) -> Result<(), Cause> {
+        let source = tokio::fs::File::open(path).await.map_err(|_| "source")?;
+        let mut told = Instant::now();
+        self.progress(0, size);
+        let hash = self
+            .write_part(files, source, part, name, size, (0, size), &mut told)
+            .await?;
         self.progress(size, size);
 
-        let hash = hex::encode(hash.finalize());
         // The phone's storage does not tell names apart by case.
         for attempt in 0..5 {
             if self.canceled() {
@@ -552,10 +607,7 @@ impl Transfer {
                 .iter()
                 .map(|n| n.to_lowercase())
                 .collect();
-            let free = share::numbers()
-                .map(|n| share::numbered(name, n))
-                .find(|n| !taken.contains(&n.to_lowercase()))
-                .ok_or("too-many-names")?;
+            let free = free_name(name, &taken)?;
             if pictures::is_picture(&free) {
                 // Known before it has its name, so no check for new pictures can fetch it back.
                 let mtime = files.stat(part).await?.1;

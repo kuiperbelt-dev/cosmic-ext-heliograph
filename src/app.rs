@@ -2,27 +2,31 @@
 //! the daemon is in `actions.rs`, the widgets are under `ui/`.
 
 use crate::client::{self, Event, Signal};
-use crate::files::{Column, Files};
+use crate::files::{Column, DOUBLE_CLICK, Files, newest_files};
 use crate::gallery::{self, Thumb};
 use crate::keys::{self, Command};
 use crate::model::{
-    self, Batch, ClipboardSettings, Deletion, Device, Entry, Pair, PhoneEntry, PictureSettings,
-    PictureStatus, Transfer,
+    self, Batch, ClipboardSettings, Deletion, Device, Entry, NoteSettings, Pair, PhoneEntry,
+    PictureSettings, PictureStatus, Transfer,
 };
+use crate::notes::{self, Notes};
 use crate::prefs::Prefs;
 use crate::previews::{Key as PreviewKey, Previews, Small};
 use crate::{APP_ID, APP_NAME, fl, ui};
 use cosmic::app::{Core, Task};
+use cosmic::iced::advanced::widget::operation::{Focusable, Operation, Outcome};
 use cosmic::iced::clipboard::mime::AsMimeTypes;
 use cosmic::iced::keyboard::{self, Key, key::Named};
-use cosmic::iced::{Subscription, event, window};
+use cosmic::iced::{Rectangle, Subscription, event, mouse, window};
 use cosmic::widget::menu::KeyBind;
 use cosmic::widget::{
     self,
     toaster::{Toast, ToastId, Toasts},
 };
 use cosmic::{Application, Element};
+use cosmic_ext_parts::files_menu;
 use cosmic_ext_parts::menus::Menus;
+use cosmic_ext_parts::search;
 use futures::StreamExt;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -31,30 +35,33 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use zbus::Proxy;
 
-/// The start-up flags in the form the single-instance hand-over wants. A second start has no
-/// command: it only raises the window that is open.
+/// The start-up flags in the form the single-instance hand-over wants. A second start without
+/// files only raises the window that is open.
 #[derive(Clone, Debug, Default)]
-pub struct Cli;
+pub struct Cli {
+    /// Files to send, for which the window asks which phone.
+    pub send: Vec<String>,
+}
 
 #[derive(Clone, Debug)]
-pub struct NoCommand;
+pub struct SendCommand;
 
-impl std::fmt::Display for NoCommand {
+impl std::fmt::Display for SendCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("none")
+        f.write_str("send")
     }
 }
 
 impl cosmic::app::CosmicFlags for Cli {
-    type SubCommand = NoCommand;
+    type SubCommand = SendCommand;
     type Args = Vec<String>;
 
-    fn action(&self) -> Option<&NoCommand> {
-        None
+    fn action(&self) -> Option<&SendCommand> {
+        (!self.send.is_empty()).then_some(&SendCommand)
     }
 
     fn args(&self) -> Vec<&str> {
-        Vec::new()
+        self.send.iter().map(String::as_str).collect()
     }
 }
 
@@ -72,8 +79,18 @@ pub static ADDRESS_FIELD: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::ne
 pub static FILE_LIST: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("phone-files"));
 /// Where the keyboard starts in a dialog that deletes.
 pub static CANCEL: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("dialog-cancel"));
+/// The first phone of the question which one gets the files.
+pub static FIRST_PHONE: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("dialog-phone"));
+pub static SEARCH_FIELD: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("phone-search"));
+pub static NAME_FIELD: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("phone-name"));
+/// The overview's scrollbar, which a clicked popup takes to the top.
+pub static OVERVIEW: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("overview"));
+/// The least time between two listings of the downloads card for the window being looked at.
+const ASK_DOWNLOADS: Duration = Duration::from_secs(30);
 /// How often this computer says that it is here while the Add page is shown.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(5);
+/// How often a listing that is held back looks whether it may show.
+const HELD: Duration = Duration::from_millis(100);
 /// How long a phone has to answer at a typed address.
 pub const DIAL: Duration = Duration::from_secs(10);
 
@@ -107,8 +124,22 @@ pub enum Dialog {
         id: String,
         name: String,
     },
+    /// The new name of a file or folder, or the name of a new folder.
+    Name {
+        device: String,
+        folder: String,
+        /// The path and name of what is renamed; `None` for a new folder.
+        own: Option<(String, String)>,
+        name: String,
+        /// Why the phone did not take the name typed last.
+        refused: Option<String>,
+    },
     /// What to do when the phone stays silent.
     NotRinging,
+    /// Which of the connected phones gets these files.
+    SendTo {
+        paths: Vec<PathBuf>,
+    },
 }
 
 /// How the daemon is doing.
@@ -203,6 +234,8 @@ pub enum Message {
         key: Key,
         physical: keyboard::key::Physical,
         modifiers: keyboard::Modifiers,
+        /// What the key types.
+        text: Option<String>,
         /// A widget took the key press.
         captured: bool,
         repeat: bool,
@@ -247,6 +280,8 @@ pub enum Message {
     ChooseFilesInto,
     /// Files for the phone with this id, into the folder given or where their kind belongs.
     Dropped(String, Vec<PathBuf>, Option<String>),
+    /// A deletion has taken long enough to show how far it is.
+    DeleteSlow,
     DropStep(DropStep),
     Cancel(u64),
     CancelSend(String),
@@ -273,6 +308,29 @@ pub enum Message {
     OpenPath(PathBuf),
     /// The right button on a picture or a received file.
     FileRight(PathBuf),
+    /// What a phone with this id shows now.
+    Notes(String, Option<(Vec<model::Note>, client::Icons)>),
+    NoteSettings(String, Option<NoteSettings>),
+    Note(notes::Act),
+    /// The right button on a notification.
+    NoteRight(u64),
+    /// The daemon's answer for a reply to a phone's notification.
+    Replied(String, u64, Result<(), String>),
+    NoteCalled(String, Result<(), String>),
+    /// The notification whose popup was clicked.
+    PopupClicked(String, u64),
+    /// The list asked for because of that click.
+    ClickedNotes(String, u64, Option<(Vec<model::Note>, client::Icons)>),
+    /// The pointer left the window, or came back.
+    PointerAway(bool),
+    /// A button of the pointer went down or up.
+    Button(bool),
+    /// Another window has the keyboard.
+    Unfocused,
+    SetNotes(bool, bool),
+    SetNoteApp(String, &'static str),
+    /// The window has the keyboard again.
+    Focused,
     /// The file manager was asked; nothing more to do.
     Shown,
     OpenLink(String),
@@ -283,6 +341,9 @@ pub enum Message {
 
     SortBy(Column),
     ShowInPanel(bool),
+    ShowInFiles(bool),
+    /// The files that wait go to the phone with this id.
+    SendTo(String),
     /// The left button went down on an entry, and up on it.
     RowPress(usize),
     RowRelease(usize),
@@ -302,7 +363,20 @@ pub enum Message {
     RowHover(usize, bool),
     Scrolled(f32, f32),
     Folder(String),
+    /// The button of the downloads card.
+    AllFiles,
     DismissKept,
+
+    Search(String),
+    /// The cross of the search box.
+    SearchClear,
+    /// Enter in the search box.
+    SearchSubmit,
+    /// The magnifier.
+    OpenSearch,
+    NameInput(String),
+    /// What the phone said to a new name: the dialog as it was, and the answer.
+    Named(Box<Dialog>, Result<(), String>),
 
     AskUnpair(String),
     Confirm,
@@ -326,6 +400,8 @@ pub struct App {
     pub listed: bool,
     /// Whether the panel icon is in the panel; `None` when the panel's lists cannot be read.
     pub in_panel: Option<bool>,
+    /// Whether the app's entry is in the menu of COSMIC Files.
+    pub in_files: Option<files_menu::State>,
     pub download_dir: String,
     pub computer: String,
     /// The Add page has looked for phones this long without one.
@@ -338,7 +414,12 @@ pub struct App {
     pub history: Vec<Entry>,
     pub transfers: Vec<Transfer>,
     pub phone: Phone,
+    /// The listing that is on screen or was last: the Files tab's, or the Overview's downloads.
     pub files: Files,
+    /// The other of the two, kept while this one is shown.
+    pub aside: Files,
+    /// Counts the listings asked for, of either.
+    pub listings: u64,
     /// Small pictures of the phone's pictures.
     pub previews: Previews,
     pub address: String,
@@ -355,6 +436,13 @@ pub struct App {
     pub menu_keys: HashMap<KeyBind, Command>,
     /// The entry the button is down on.
     pub pressed: Option<Pressed>,
+    /// The path of the entry pressed last, where a double click has to end as well.
+    pub last_row: Option<String>,
+    /// A button of the pointer is down, and when one went down last.
+    button_down: bool,
+    button_at: Option<Instant>,
+    /// The pointer is outside the window.
+    away: bool,
     pub drag: Option<Drag>,
     /// Files of another program are held over the drop area.
     pub dropping: bool,
@@ -364,6 +452,17 @@ pub struct App {
     /// The file the context menu is about.
     pub pressed_file: Option<PathBuf>,
     pub prefs: Prefs,
+    /// What each phone shows, by its id.
+    pub notes: HashMap<String, Notes>,
+    pub note_pictures: ui::notes::Pictures,
+    /// The notification settings of the phone with this id.
+    pub note_settings: Option<(String, NoteSettings)>,
+    /// The notification the context menu is about.
+    pub pressed_note: Option<u64>,
+    /// A clicked popup's notification that is not on screen yet.
+    wanted: Option<(String, u64)>,
+    /// When the downloads card was last listed.
+    pub downloads_listed: Option<Instant>,
     pub toasts: Toasts<Message>,
     /// The phones that are deleting something.
     pub deleting: Vec<String>,
@@ -383,9 +482,10 @@ pub struct App {
 }
 
 /// The entry the button is down on.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Pressed {
-    pub index: usize,
+    /// Its path on the phone, as the rows can change before the button goes up.
+    pub path: String,
     /// The click waits for the release, as the press may be the start of a drag.
     pub waits: bool,
 }
@@ -452,7 +552,10 @@ impl App {
         if self.narrow() {
             self.sidebar_open = false;
         }
-        self.dialog = None;
+        // Files from outside wait for their phone, whatever page the window turns to.
+        if !matches!(self.dialog, Some(Dialog::SendTo { .. })) {
+            self.dialog = None;
+        }
         if self.page == page {
             return Task::none();
         }
@@ -469,11 +572,14 @@ impl App {
                         text: self.drafts.remove(id).unwrap_or_default(),
                         ..Phone::default()
                     };
+                    // A listing still on its way has a number that neither has.
                     self.files = Files {
                         view_h: self.height,
                         sort: self.prefs.sort,
-                        // A listing still on its way is another phone's.
-                        asked: self.files.asked + 1,
+                        ..Files::default()
+                    };
+                    self.aside = Files {
+                        downloads: true,
                         ..Files::default()
                     };
                 }
@@ -500,6 +606,7 @@ impl App {
             model::pending(&app.devices, app.asking.as_deref()).map(|d| (d.id.clone(), d.pair))
         };
         let pending = shown(self);
+        let was_there = self.device().is_some_and(|d| d.reachable);
         self.devices = devices;
         let now = shown(self);
         self.asking = now.as_ref().map(|(id, _)| id.clone());
@@ -543,12 +650,14 @@ impl App {
             return Task::batch([note, self.go(page)]);
         }
         // A phone that came back shows its files again.
+        self.sync_files();
+        let lacking = self.files.path.is_empty() || self.files.error.is_some();
         let back = self.device().is_some_and(|d| d.reachable)
-            && self.view_open() == View::Files
-            && (self.files.path.is_empty() || self.files.error.is_some())
+            && self.listing_shown()
+            && (lacking || (self.files.downloads && !was_there))
             && self.files.loading.is_none();
         if back {
-            return Task::batch([note, self.list_folder(self.start_folder())]);
+            return Task::batch([note, self.load_view()]);
         }
         note
     }
@@ -591,9 +700,13 @@ impl App {
         let Some(batch) = self.sending.remove(id) else {
             return Task::none();
         };
-        let note = self.toast(crate::say::batch(&batch));
+        let mut note = self.toast(crate::say::batch(&batch));
+        if batch.left_out > 0 {
+            let left = self.toast(fl!("left-out", count = batch.left_out));
+            note = Task::batch([note, left]);
+        }
         let path = &self.files.path;
-        let shown = self.view_open() == View::Files
+        let shown = self.listing_shown()
             && self.files.device == id
             && self.files.loading.is_none()
             && batch.sent > 0
@@ -636,6 +749,11 @@ impl App {
         match signal {
             Signal::Devices => self.fetch_devices(),
             Signal::History => self.fetch_history(),
+            Signal::Notes { id } if id == self.phone.id || self.notes.contains_key(&id) => {
+                self.fetch_notes(id)
+            }
+            Signal::NoteSettings { id } if id == self.phone.id => self.fetch_note_settings(),
+            Signal::ShowNote => self.take_clicked(),
             Signal::Progress {
                 transfer,
                 done,
@@ -648,6 +766,12 @@ impl App {
                 }
                 None => self.fetch_transfers(),
             },
+            Signal::LeftOut { id, count } => {
+                if let Some(batch) = self.sending.get_mut(&id) {
+                    batch.left_out += count;
+                }
+                Task::none()
+            }
             Signal::Sent { id, name } => {
                 if let Some(batch) = self.sending.get_mut(&id) {
                     batch.sent(&name);
@@ -702,6 +826,99 @@ impl App {
         }
     }
 
+    fn close_reply(&mut self) -> bool {
+        let notes = self.notes.get_mut(&self.phone.id);
+        notes.is_some_and(Notes::close_reply)
+    }
+
+    /// Tells the open phone's list what is being typed and whether it can be seen.
+    fn watch_notes(&mut self) {
+        let seen = self.page != Page::Add && self.view_open() == View::Overview;
+        let typing = !self.phone.text.is_empty();
+        for (id, notes) in &mut self.notes {
+            notes.set_away(self.away);
+            if *id != self.phone.id || !seen {
+                notes.unwatched();
+            }
+            if *id == self.phone.id {
+                notes.set_typing(typing);
+            }
+        }
+    }
+
+    fn notes_arrived(
+        &mut self,
+        id: String,
+        answer: Option<(Vec<model::Note>, client::Icons)>,
+    ) -> Task<Message> {
+        let Some((list, icons)) = answer else {
+            return Task::none();
+        };
+        for (name, png) in icons {
+            let handle = widget::image::Handle::from_bytes(png);
+            self.note_pictures.insert(name, handle);
+        }
+        let typing = id == self.phone.id && !self.phone.text.is_empty();
+        let notes = self.notes.entry(id).or_default();
+        notes.set_away(self.away);
+        notes.set_typing(typing);
+        notes.arrived(list);
+        self.show_wanted()
+    }
+
+    /// Goes to the phone of a clicked popup, and to the notification once it is here.
+    fn popup_clicked(&mut self, id: String, number: u64) -> Task<Message> {
+        self.wanted = Some((id.clone(), number));
+        self.drawer = None;
+        self.view = View::Overview;
+        let go = self.go(Page::Phone(id.clone()));
+        self.remember();
+        let load = self.load_view();
+        // The list may be an older one than the popup. One asked for now that lacks the
+        // notification says that it is gone.
+        let fetch = self.fetch_notes(id).map(move |m| match m {
+            cosmic::Action::App(Message::Notes(id, answer)) => {
+                cosmic::Action::App(Message::ClickedNotes(id, number, answer))
+            }
+            other => other,
+        });
+        Task::batch([go, load, fetch, self.show_wanted()])
+    }
+
+    fn show_wanted(&mut self) -> Task<Message> {
+        let Some((id, number)) = &self.wanted else {
+            return Task::none();
+        };
+        let found = *id == self.phone.id && self.notes.get_mut(id).is_some_and(|n| n.show(*number));
+        if !found {
+            return Task::none();
+        }
+        self.wanted = None;
+        Task::batch([
+            crate::actions::scroll_overview_top(),
+            widget::text_input::focus(ui::notes::REPLY_FIELD.clone()),
+        ])
+    }
+
+    /// A new listing of the folder that is shown would move rows under a press, or between
+    /// the two of a double click.
+    fn held(&self, result: &Result<(String, Vec<String>, Vec<PhoneEntry>), String>) -> bool {
+        let again = matches!(result, Ok((path, ..)) if *path == self.files.path);
+        let clicking = self.button_at.is_some_and(|t| t.elapsed() < DOUBLE_CLICK);
+        again && (self.button_down || clicking)
+    }
+
+    /// Puts the keyboard on the first button of the question about which phone.
+    fn focus_question(&self) -> Task<Message> {
+        if !matches!(self.dialog, Some(Dialog::SendTo { .. })) {
+            return Task::none();
+        }
+        let mut phones = self.devices.iter();
+        let any = phones.any(|d| d.pair == Pair::Paired && d.reachable);
+        let first = if any { &FIRST_PHONE } else { &CANCEL };
+        widget::button::focus((*first).clone())
+    }
+
     /// Escape closes the top thing only.
     fn escape(&mut self, captured: bool) -> Task<Message> {
         if self.menus.escape(captured) {
@@ -713,6 +930,11 @@ impl App {
             self.drawer = None;
         } else if self.narrow() && self.sidebar_open {
             self.sidebar_open = false;
+        } else if self.view_open() == View::Overview && self.close_reply() {
+        } else if self.view_open() == View::Files && !self.files.query.is_empty() {
+            return self.search(String::new());
+        } else if self.files.searching && self.search_form() == search::Form::Line {
+            self.files.searching = false;
         } else if !captured {
             self.files.selected.clear();
         }
@@ -724,6 +946,7 @@ impl App {
         key: Key,
         physical: keyboard::key::Physical,
         modifiers: keyboard::Modifiers,
+        text: Option<String>,
         captured: bool,
         repeat: bool,
     ) -> Task<Message> {
@@ -735,11 +958,34 @@ impl App {
         if captured || self.dialog.is_some() {
             return Task::none();
         }
+        // Typing a name in the list searches for it.
+        let plain = !(modifiers.control() || modifiers.alt() || modifiers.logo());
+        let typed = text.filter(|t| {
+            plain && !t.is_empty() && !t.chars().any(|c| c.is_control() || c.is_whitespace())
+        });
+        if let (Some(typed), Key::Character(_)) = (typed, &key)
+            && self.searchable()
+            && self.drawer.is_none()
+        {
+            let query = format!("{}{typed}", self.files.query);
+            return Task::batch([self.search(query), self.open_search()]);
+        }
         let found = self
             .keys
             .iter()
             .find(|(bind, _)| bind.matches(modifiers, &key, Some(&physical)));
         match found.map(|(_, c)| *c) {
+            // A text field leaves these to the window, which must not take them from it.
+            Some(c) if self.view_open() == View::Overview && c.walks() => {
+                cosmic::iced::advanced::widget::operate(UnlessTyping {
+                    command: c,
+                    typing: false,
+                })
+            }
+            // Down goes from the search box into what was found.
+            Some(c @ Command::Next) if !self.files.query.is_empty() => {
+                Task::batch([unfocus(), self.command(c)])
+            }
             Some(c) if !repeat || c.repeats() => self.command(c),
             _ => Task::none(),
         }
@@ -768,7 +1014,7 @@ impl Application for App {
         &mut self.core
     }
 
-    fn init(mut core: Core, _flags: Cli) -> (Self, Task<Message>) {
+    fn init(mut core: Core, flags: Cli) -> (Self, Task<Message>) {
         crate::fl::init();
         core.set_header_title(APP_NAME.to_string());
         core.set_keyboard_nav(true);
@@ -799,6 +1045,7 @@ impl Application for App {
             proxy: None,
             listed: false,
             in_panel: None,
+            in_files: None,
             download_dir: String::new(),
             computer: String::new(),
             looked_long: false,
@@ -813,10 +1060,15 @@ impl Application for App {
                 sort: prefs.sort,
                 ..Files::default()
             },
+            aside: Files {
+                downloads: true,
+                ..Files::default()
+            },
+            listings: 0,
             previews: Previews::default(),
             address: String::new(),
             drawer: None,
-            dialog: None,
+            dialog: send_to(flags.send),
             width,
             height,
             sidebar_open: width >= NARROW,
@@ -827,12 +1079,22 @@ impl Application for App {
             keys: keys::binds(),
             menu_keys: keys::menu_keys(),
             pressed: None,
+            last_row: None,
+            button_down: false,
+            button_at: None,
+            away: false,
             drag: None,
             dropping: false,
             drags: 0,
             mounts: None,
             pressed_file: None,
             prefs,
+            notes: HashMap::new(),
+            note_pictures: HashMap::new(),
+            note_settings: None,
+            pressed_note: None,
+            wanted: None,
+            downloads_listed: None,
             toasts: Toasts::new(Message::CloseToast),
             deleting: vec![],
             sending: HashMap::new(),
@@ -847,6 +1109,16 @@ impl Application for App {
         };
         cosmic_ext_log::debug!("window-open", "The window has started");
         (app, menu_actions)
+    }
+
+    fn dbus_activation(&mut self, message: cosmic::dbus_activation::Message) -> Task<Message> {
+        if let cosmic::dbus_activation::Details::ActivateAction { action, args } = message.msg
+            && action == SendCommand.to_string()
+        {
+            self.dialog = send_to(args);
+            return self.focus_question();
+        }
+        Task::none()
     }
 
     fn on_close_requested(&self, id: window::Id) -> Option<Message> {
@@ -872,6 +1144,14 @@ impl Application for App {
         ui::header_start(self)
     }
 
+    fn header_center(&self) -> Vec<Element<'_, Message>> {
+        ui::header_center(self)
+    }
+
+    fn header_end(&self) -> Vec<Element<'_, Message>> {
+        ui::header_end(self)
+    }
+
     fn dialog(&self) -> Option<Element<'_, Message>> {
         ui::dialog::view(self)
     }
@@ -882,12 +1162,14 @@ impl Application for App {
                 key,
                 physical_key,
                 modifiers,
+                text,
                 repeat,
                 ..
             }) => Some(Message::Key {
                 key,
                 physical: physical_key,
                 modifiers,
+                text: text.map(|t| t.to_string()),
                 captured: status == event::Status::Captured,
                 repeat,
             }),
@@ -895,8 +1177,19 @@ impl Application for App {
                 Some(Message::Modifiers(m))
             }
             // The keys let go while another window has the keyboard are not reported to this one.
-            cosmic::iced::Event::Window(window::Event::Unfocused) => {
-                Some(Message::Modifiers(keyboard::Modifiers::empty()))
+            cosmic::iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
+            cosmic::iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
+            cosmic::iced::Event::Mouse(mouse::Event::CursorLeft) => {
+                Some(Message::PointerAway(true))
+            }
+            cosmic::iced::Event::Mouse(mouse::Event::CursorEntered) => {
+                Some(Message::PointerAway(false))
+            }
+            cosmic::iced::Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+                Some(Message::Button(true))
+            }
+            cosmic::iced::Event::Mouse(mouse::Event::ButtonReleased(_)) => {
+                Some(Message::Button(false))
             }
             _ => None,
         });
@@ -912,6 +1205,11 @@ impl Application for App {
         self.sync_files();
         let task = self.handle(message);
         self.sync_files();
+        self.watch_notes();
+        // The title would be cut short beside the magnifier of a narrow window.
+        let magnifier = self.searchable() && !matches!(self.search_form(), search::Form::Header(_));
+        let title = if magnifier { "" } else { APP_NAME };
+        self.core.set_header_title(title.to_string());
         Task::batch([task, self.leave_look(), self.fetch_previews()])
     }
 
@@ -934,6 +1232,7 @@ impl App {
                     self.fetch_download_dir(),
                     self.fetch_computer_name(),
                     self.load_phone(),
+                    self.take_clicked(),
                     if self.page == Page::Add {
                         self.look_for_phones()
                     } else {
@@ -952,6 +1251,8 @@ impl App {
                 self.dialing = None;
                 self.looking = None;
                 self.dialog = None;
+                self.wanted = None;
+                self.notes.values_mut().for_each(Notes::daemon_lost);
                 for d in &mut self.devices {
                     d.reachable = false;
                 }
@@ -963,16 +1264,21 @@ impl App {
                 key,
                 physical,
                 modifiers,
+                text,
                 captured,
                 repeat,
-            } => return self.key(key, physical, modifiers, captured, repeat),
+            } => return self.key(key, physical, modifiers, text, captured, repeat),
             Message::Modifiers(m) => self.modifiers = m,
             Message::Surface(a) => self.menus.send(a),
             Message::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Message::CloseDrawer => self.drawer = None,
             Message::Devices(d) => {
-                self.listed = true;
-                return self.devices(d);
+                let first = !std::mem::replace(&mut self.listed, true);
+                let task = self.devices(d);
+                if first {
+                    return Task::batch([task, self.focus_question()]);
+                }
+                return task;
             }
             Message::History(h) => self.history = h,
             Message::Transfers(t) => self.transfers(t),
@@ -992,8 +1298,12 @@ impl App {
                 return self.act("CheckPictures", self.phone.id.clone());
             }
             Message::Pictures(id, settings, status) if id == self.phone.id => {
+                let had_card = self.downloads_shown();
                 self.phone.pictures = settings;
                 self.phone.status = status;
+                if !had_card && self.downloads_shown() {
+                    return self.load_view();
+                }
                 return self.read_pictures();
             }
             Message::Clipboard(id, c) if id == self.phone.id => self.phone.clipboard = c,
@@ -1007,12 +1317,22 @@ impl App {
                 }
             }
             Message::Pictures(..) | Message::Clipboard(..) | Message::Thumbs(..) => {}
+            Message::Listing(asked, result) if asked == self.files.asked && self.held(&result) => {
+                return cosmic::task::future(async move {
+                    tokio::time::sleep(HELD).await;
+                    Message::Listing(asked, result)
+                });
+            }
             Message::Listing(asked, result) if asked == self.files.asked => match result {
+                Ok((path, roots, entries)) if self.files.downloads => {
+                    self.files.show(path, roots, newest_files(entries));
+                }
                 Ok((path, roots, entries)) => {
                     let other = path != self.files.path;
                     if other {
                         self.previews.retry();
                     }
+                    let named = self.files.select_next.is_some();
                     self.files.show(path, roots, entries);
                     self.files.grid = self.prefs.grid(self.files.mostly_pictures());
                     let path = self.files.path.clone();
@@ -1024,11 +1344,15 @@ impl App {
                     if other {
                         return crate::actions::scroll_files(0.0);
                     }
+                    if named {
+                        return self.reveal();
+                    }
                 }
                 Err(code) => {
                     // A remembered folder that is gone gives way to the usual first one.
                     let gone = matches!(code.as_str(), "not-found" | "outside");
                     if gone
+                        && !self.files.downloads
                         && self.files.roots.is_empty()
                         && self.prefs.folders.remove(&self.files.device).is_some()
                     {
@@ -1038,14 +1362,18 @@ impl App {
                     if let Some(path) = self.files.loading.take().filter(|p| !p.is_empty()) {
                         self.files.path = path;
                     }
-                    self.files.entries.clear();
-                    self.files.selected.clear();
-                    self.files.cursor = None;
-                    self.files.scroll_y = 0.0;
+                    self.files.clear();
                     self.files.error = Some(code);
                 }
             },
             Message::Listing(..) => {}
+            Message::AllFiles => {
+                self.view = View::Files;
+                self.sync_files();
+                self.remember();
+                // Without a path the phone lists its Download folder.
+                return self.list_folder(String::new());
+            }
             Message::Preview(key, picture) => self.previews.arrived(key, picture),
             Message::Pair(id) => {
                 self.answered = None;
@@ -1107,6 +1435,7 @@ impl App {
                 return self.send_files(id, paths, folder);
             }
             Message::Cancel(transfer) => return self.cancel_copy(transfer),
+            Message::DeleteSlow => return self.fetch_transfers(),
             Message::CancelSend(id) => return self.cancel_sends(&id),
             Message::Started(id, name, result) => return self.started(id, name, result),
             Message::CopyStarted(pressed, result) => return self.copy_started(pressed, result),
@@ -1134,6 +1463,57 @@ impl App {
             Message::PictureFolder(_, None) | Message::DownloadDirChosen(None) => {}
             Message::Clipboards(settings) => return self.set_clipboard(settings),
             Message::Shown => {}
+            Message::Notes(id, answer) => return self.notes_arrived(id, answer),
+            Message::NoteSettings(id, settings) => {
+                if id == self.phone.id {
+                    self.note_settings = settings.map(|s| (id, s));
+                }
+            }
+            Message::Note(act) => return self.note_act(act),
+            Message::NoteRight(n) => self.pressed_note = Some(n),
+            Message::Replied(id, number, result) => {
+                let why = result.err().map(|e| crate::say::note(&e));
+                let notes = self.notes.get_mut(&id);
+                if let Some(why) = notes.and_then(|n| n.replied(number, why)) {
+                    return self.toast(fl!("reply-not-sent", reason = why));
+                }
+            }
+            Message::NoteCalled(_, Ok(())) => {}
+            Message::NoteCalled(id, Err(e)) => {
+                // What was taken off the screen and is still there comes back.
+                if let Some(notes) = self.notes.get_mut(&id) {
+                    notes.refused();
+                }
+                let again = self.fetch_notes(id);
+                return Task::batch([self.toast(crate::say::note(&e)), again]);
+            }
+            Message::ClickedNotes(id, number, answer) => {
+                let task = self.notes_arrived(id.clone(), answer);
+                self.wanted.take_if(|w| *w == (id, number));
+                return task;
+            }
+            Message::PointerAway(away) => self.away = away,
+            Message::Button(down) => {
+                self.button_down = down;
+                if down {
+                    self.button_at = Some(Instant::now());
+                }
+            }
+            Message::Unfocused => {
+                self.modifiers = keyboard::Modifiers::empty();
+                self.button_down = false;
+            }
+            Message::PopupClicked(id, number) => return self.popup_clicked(id, number),
+            Message::SetNotes(show, text) => return self.set_notes(show, text),
+            Message::SetNoteApp(app, choice) => return self.set_note_app(app, choice),
+            Message::Focused => {
+                let due = self
+                    .downloads_listed
+                    .is_none_or(|t| t.elapsed() >= ASK_DOWNLOADS);
+                if due && self.downloads_shown() && self.files.loading.is_none() {
+                    return self.list_folder(self.files.path.clone());
+                }
+            }
             Message::FileRight(p) => self.pressed_file = Some(p),
             Message::OpenPath(p) if p.exists() => crate::viewer::open_here(p),
             Message::OpenPath(_) => return self.toast(fl!("open-gone")),
@@ -1164,12 +1544,35 @@ impl App {
                     return self.toast(fl!("panel-failed"));
                 }
             }
+            Message::ShowInFiles(on) => {
+                if let Some(menu) = crate::send::files_menu() {
+                    let changed = menu.set(on, &fl!("send-to-phone"));
+                    self.in_files = Some(menu.state());
+                    if let Err(e) = changed {
+                        cosmic_ext_log::error!(
+                            "files-menu-unchanged",
+                            "The menu of Files was not changed: {}",
+                            e.kind()
+                        );
+                        return self.toast(fl!("files-menu-failed"));
+                    }
+                }
+            }
+            Message::SendTo(id) => {
+                if let Some(Dialog::SendTo { paths }) = self.dialog.take() {
+                    let page = self.go(Page::Phone(id.clone()));
+                    return Task::batch([page, self.send_files(id, paths, None)]);
+                }
+            }
             Message::SortBy(column) => self.sort_by(column),
             Message::RowPress(i) => return self.row_press(i),
             Message::RowRelease(i) => return self.row_release(i),
             Message::DragBegin => return self.drag_begin(),
             Message::DragReady(serial, folder) => return self.drag_ready(serial, folder),
-            Message::DragOut | Message::DragEnd => (self.pressed, self.drag) = (None, None),
+            // The window hears nothing of the release once the files are on the pointer.
+            Message::DragOut | Message::DragEnd => {
+                (self.pressed, self.drag, self.button_down) = (None, None, false);
+            }
             Message::RowCheck(i) => {
                 // A box that is checked always unchecks.
                 let range = self.modifiers.shift() && !self.files.selected.contains(&i);
@@ -1191,6 +1594,21 @@ impl App {
             }
             Message::Folder(path) => return self.list_folder(path),
             Message::DismissKept => self.files.kept.clear(),
+            Message::Search(query) => return self.search(query),
+            Message::SearchClear => {
+                if self.files.query.is_empty() {
+                    self.files.searching = false;
+                }
+                return self.search(String::new());
+            }
+            Message::SearchSubmit => return self.search_submit(),
+            Message::OpenSearch => return self.open_search(),
+            Message::NameInput(typed) => {
+                if let Some(Dialog::Name { name, refused, .. }) = &mut self.dialog {
+                    (*name, *refused) = (typed, None);
+                }
+            }
+            Message::Named(asked, result) => return self.named(*asked, result),
             Message::AskUnpair(id) => {
                 let name = self.devices.iter().find(|d| d.id == id);
                 if let Some(name) = name.map(|d| d.name.clone()) {
@@ -1213,6 +1631,42 @@ impl App {
         }
         Task::none()
     }
+}
+
+/// The question about which phone gets `files`; none without files.
+fn send_to(files: Vec<String>) -> Option<Dialog> {
+    let paths: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+    (!paths.is_empty()).then_some(Dialog::SendTo { paths })
+}
+
+/// Gives `command` to the window unless a link or a reply is being typed.
+struct UnlessTyping {
+    command: Command,
+    typing: bool,
+}
+
+impl Operation<cosmic::Action<Message>> for UnlessTyping {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<cosmic::Action<Message>>)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&widget::Id>, _: Rectangle, state: &mut dyn Focusable) {
+        let field = id.is_some_and(|id| *id == *SEND_FIELD || *id == *ui::notes::REPLY_FIELD);
+        self.typing |= field && state.is_focused();
+    }
+
+    fn finish(&self) -> Outcome<cosmic::Action<Message>> {
+        if self.typing {
+            Outcome::None
+        } else {
+            Outcome::Some(cosmic::Action::App(Message::Command(self.command)))
+        }
+    }
+}
+
+/// Takes the keyboard from whatever field has it.
+pub fn unfocus() -> Task<Message> {
+    cosmic::iced::widget::operation::focus(cosmic::widget::Id::unique())
 }
 
 /// The latest thumbnails of `folder`, read off the thread that draws.

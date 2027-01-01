@@ -1,11 +1,12 @@
 //! The latest pictures, what to send, and what was sent and received.
 
-use crate::app::{App, DropStep, Message, SEND_FIELD};
-use crate::files::Files;
+use crate::app::{App, DropStep, Message, OVERVIEW, SEND_FIELD};
+use crate::files::{DOWNLOADS, Files, row_h};
 use crate::format;
 use crate::gallery::{THUMB_H, THUMB_W, Thumb, is_picture};
 use crate::keys::Command;
 use crate::model::{ClipboardSettings, Device, Entry};
+use crate::notes::{Act, Notes};
 use crate::ui::settings::{line, switch};
 use crate::{fl, say, ui};
 use cosmic::iced::clipboard::dnd::DndAction;
@@ -114,14 +115,14 @@ fn file_menu<'a>(app: &'a App, inside: Element<'a, Message>, path: &Path) -> Ele
         .into()
 }
 
-fn grid<'a>(app: &'a App, thumbs: &[Thumb], width: f32) -> Element<'a, Message> {
+fn grid<'a>(app: &'a App, thumbs: &[Thumb], width: f32, most_rows: usize) -> Element<'a, Message> {
     let sp = theme::spacing();
     let gap = f32::from(sp.space_xxs);
     let columns = (((width + gap) / (THUMB_MIN + gap)) as usize).clamp(2, 7);
     let cell = (width - gap * (columns - 1) as f32) / columns as f32;
     let height = (cell * THUMB_H as f32 / THUMB_W as f32).round();
     let mut rows = column::with_capacity(2).spacing(sp.space_xxs);
-    for line in thumbs.chunks(columns).take(2) {
+    for line in thumbs.chunks(columns).take(most_rows) {
         let mut cells = row::with_capacity(columns).spacing(sp.space_xxs);
         for t in line {
             let path = &t.file.path;
@@ -150,16 +151,25 @@ fn pictures<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
             .padding(sp.space_s)
             .into();
     };
+    if !settings.on && !settings.offer {
+        return downloads(app, d, width);
+    }
     if !settings.on {
         let folder = format::folder(&settings.folder);
         let turn_on =
             button::suggested(fl!("copy-new-pictures")).on_press(Message::CopyPictures(true));
+        let not_now = button::standard(fl!("not-now")).on_press(Message::CopyPictures(false));
+        let answers = row::with_capacity(2)
+            .spacing(sp.space_xs)
+            .push(turn_on)
+            .push(not_now)
+            .wrap();
         let body = column::with_capacity(3)
             .spacing(sp.space_xs)
             .align_x(Alignment::Center)
             .push(text::title4(fl!("pictures")))
             .push(text::caption(fl!("pictures-go-to", folder = folder)).center())
-            .push(turn_on);
+            .push(answers);
         return ui::card(
             container(body)
                 .center_x(Length::Fill)
@@ -255,6 +265,7 @@ fn pictures<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
             app,
             &app.phone.thumbs,
             width - 2.0 * f32::from(sp.space_s),
+            if notified(app, d).is_some() { 1 } else { 2 },
         ));
     }
     if status.left_out > 0 && !settings.older {
@@ -266,6 +277,60 @@ fn pictures<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
         body = body.push(line);
     }
     ui::card(body).padding(sp.space_s).into()
+}
+
+/// The newest files of the phone's Download folder, while its pictures are not copied. The rows
+/// are those of the Files tab. The card keeps its height with any number of files, or none.
+fn downloads<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message> {
+    let sp = theme::spacing();
+    let all = button::standard(fl!("all-files")).on_press(Message::AllFiles);
+    let head = row::with_capacity(2)
+        .spacing(sp.space_xs)
+        .align_y(Alignment::Center)
+        .padding([0, sp.space_s])
+        .push(container(ui::line(text::heading(fl!("downloads-title")))).width(Length::Fill))
+        .push(all);
+    let files = &app.files;
+    let note = if !d.reachable {
+        Some(fl!("files-away"))
+    } else if let Some(code) = files.error.as_deref().filter(|c| *c != "not-found") {
+        Some(say::phone_files(code))
+    } else if files.path.is_empty() && files.error.is_none() {
+        Some(fl!("loading"))
+    } else if files.entries.is_empty() {
+        Some(fl!("folder-empty"))
+    } else {
+        None
+    };
+    let list: Element<'a, Message> = match note {
+        Some(words) => container(text::body(words).center())
+            .padding([0, sp.space_s])
+            .center(Length::Fill)
+            .into(),
+        None => {
+            let wide = width >= ui::files::WIDE;
+            let rows = files
+                .entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| ui::files::entry_row(app, i, e, wide));
+            let rows = container(column::with_children(rows.collect::<Vec<_>>()))
+                .width(Length::Fill)
+                .height(Length::Fill);
+            ui::files::working(app, rows.into())
+        }
+    };
+    let mut body = column::with_capacity(4)
+        .spacing(sp.space_xxs)
+        .push(head)
+        .push(container(list).height(DOWNLOADS as f32 * row_h()));
+    if !files.kept.is_empty() {
+        body = body.push(ui::files::kept(app));
+    }
+    for row in ui::files::under_way(app, d) {
+        body = body.push(container(row).padding([0, sp.space_s]));
+    }
+    ui::card(body).padding([sp.space_s, 0]).into()
 }
 
 fn drop_zone<'a>(on: bool, id: String) -> Element<'a, Message> {
@@ -515,6 +580,57 @@ fn recent<'a>(app: &'a App, d: &'a Device) -> Element<'a, Message> {
     ui::card(body).padding(sp.space_s).into()
 }
 
+/// The phone's notifications, when there are some to show.
+fn notified<'a>(app: &'a App, d: &Device) -> Option<&'a Notes> {
+    // Also with every entry waiting for the typing below to end: the title says that there are.
+    let notes = app.notes.get(&d.id);
+    notes.filter(|n| !n.shown.is_empty() || n.more())
+}
+
+fn notifications<'a>(app: &'a App, d: &'a Device, notes: &'a Notes) -> Element<'a, Message> {
+    let sp = theme::spacing();
+    let mut head = row::with_capacity(3)
+        .spacing(sp.space_xs)
+        .align_y(Alignment::Center)
+        .push(text::heading(fl!("notifications")).width(Length::Fill));
+    if notes.all || notes.more() {
+        let words = if notes.all {
+            fl!("show-fewer")
+        } else {
+            fl!("show-all")
+        };
+        head = head.push(button::text(words).on_press(Message::Note(Act::All(!notes.all))));
+    }
+    let can = d.reachable && notes.clearable();
+    let clear = button::standard(fl!("clear-all"));
+    head = head.push(clear.on_press_maybe(can.then_some(Message::Note(Act::Clear))));
+    let look = ui::notes::Look {
+        pictures: &app.note_pictures,
+        reachable: d.reachable,
+        time: true,
+        military: app.military,
+        popup: false,
+    };
+    let entries = ui::notes::entries(&look, notes, Message::Note, |number, inside| {
+        let items = [Command::ListApp, Command::NeverApp]
+            .into_iter()
+            .map(|c| widget::menu::Item::Button(c.words(), None, c))
+            .collect();
+        let inside = widget::mouse_area(inside).on_right_press(Message::NoteRight(number));
+        widget::context_menu(inside, Some(widget::menu::items(&app.menu_keys, items)))
+            .on_surface_action(Message::Surface)
+            .into()
+    });
+    let mut body = column::with_capacity(7).spacing(sp.space_xxs).push(head);
+    for (i, entry) in entries.into_iter().enumerate() {
+        if i > 0 {
+            body = body.push(widget::divider::horizontal::default());
+        }
+        body = body.push(entry);
+    }
+    ui::card(body).padding(sp.space_s).into()
+}
+
 pub fn view<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message> {
     let sp = theme::spacing();
     // Roomier spacing needs a wider window before the two cards stand side by side.
@@ -532,12 +648,28 @@ pub fn view<'a>(app: &'a App, d: &'a Device, width: f32) -> Element<'a, Message>
             .push(recent(app, d))
             .into()
     };
-    let parts = column::with_capacity(2)
+    let below = column::with_capacity(2)
         .spacing(sp.space_xs)
         .push(pictures(app, d, width))
         .push(two);
+    // The card's place is there also without it, so that what stands below keeps its state.
+    let card: Element<'a, Message> = match notified(app, d) {
+        Some(notes) => {
+            let card = notifications(app, d, notes);
+            let over = |on| Message::Note(Act::OverList(on));
+            container(ui::notes::watch(card, over))
+                .padding([0, 0, sp.space_xs, 0])
+                .into()
+        }
+        None => widget::column::with_capacity(0).into(),
+    };
+    let over = |on| Message::Note(Act::OverRest(on));
+    let parts = column::with_capacity(2)
+        .push(card)
+        .push(ui::notes::watch(below, over));
     // The room at the right is the scrollbar's.
     widget::scrollable(container(parts).padding([0, sp.space_xs, 0, 0]))
+        .id(OVERVIEW.clone())
         .height(Length::Fill)
         .into()
 }

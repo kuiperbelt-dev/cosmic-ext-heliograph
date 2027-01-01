@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, Instant};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Column {
@@ -77,13 +78,34 @@ fn by_name(a: &str, b: &str) -> Ordering {
     x.len().cmp(&y.len()).then_with(|| a.cmp(b))
 }
 
+/// `text` as searching compares it: without accents and capitals.
+fn fold(text: &str) -> String {
+    text.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Why `name` cannot be the new name of a file or folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameProblem {
+    Blank,
+    Slash,
+    Dots,
+    Long,
+    Taken,
+}
+
 /// The height of a line of body text.
 const LINE_H: f32 = 21.0;
+/// The height of a caption's line.
+const CAPTION_H: f32 = 17.0;
 
 /// The height of a row, which the rows out of view are counted by: a line and the theme's padding,
 /// which follows the desktop's density.
 pub fn row_h() -> f32 {
-    LINE_H + 2.0 * f32::from(cosmic::theme::spacing().space_xs)
+    // Room for the date under the name, where the list is narrow.
+    (LINE_H + 2.0 * f32::from(cosmic::theme::spacing().space_xs)).max(LINE_H + CAPTION_H)
 }
 
 /// A grid cell: at least this wide, with a picture this high over the name.
@@ -103,10 +125,23 @@ pub fn columns_in(width: f32) -> usize {
 const SPARE: usize = 3;
 
 /// The time within which a second press belongs to a double click.
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// How many files the Overview's card of downloads shows.
+pub const DOWNLOADS: usize = 5;
+
+/// The newest files of a folder, without its folders.
+pub fn newest_files(mut entries: Vec<PhoneEntry>) -> Vec<PhoneEntry> {
+    entries.retain(|e| !e.folder);
+    entries.sort_by_key(|e| std::cmp::Reverse(e.time_ms));
+    entries.truncate(DOWNLOADS);
+    entries
+}
 
 #[derive(Debug, Default)]
 pub struct Files {
+    /// This listing is the Overview's: the newest files of the phone's Download folder.
+    pub downloads: bool,
     /// The phone whose files these are.
     pub device: String,
     /// The folder shown; empty before the first listing.
@@ -116,6 +151,15 @@ pub struct Files {
     /// Counts the listings asked for, so that a late answer to an earlier one is dropped.
     pub asked: u64,
     pub roots: Vec<String>,
+    /// Everything in the folder, in order.
+    pub(crate) all: Vec<PhoneEntry>,
+    /// What the names are narrowed to; empty for all.
+    pub query: String,
+    /// The search box was asked for.
+    pub searching: bool,
+    /// The name to select when the next listing arrives.
+    pub select_next: Option<String>,
+    /// What of the folder is shown: the rows, which selecting, copying and deleting act on.
     pub entries: Vec<PhoneEntry>,
     pub sort: Sort,
     /// The folder is shown as a grid, of this many columns.
@@ -146,9 +190,14 @@ impl Files {
         let anchor = self.entries.get(self.anchor).map(|e| e.name.clone());
         let mut entries = entries;
         entries.sort_by(|a, b| self.sort.compare(a, b));
+        if !same {
+            self.query.clear();
+            self.searching = false;
+        }
         self.path = path;
         self.roots = roots;
-        self.entries = entries;
+        self.all = entries;
+        self.narrow_down();
         self.loading = None;
         self.error = None;
         self.hover = None;
@@ -156,10 +205,12 @@ impl Files {
         if same {
             self.select_names(&names);
             let last = self.entries.len().checked_sub(1);
-            // An entry that is gone leaves the keyboard where it was.
-            self.cursor = cursor
-                .and_then(|n| self.position(&n))
-                .or_else(|| Some(self.cursor?.min(last?)));
+            // An entry that is gone leaves the keyboard where it was. The downloads go by
+            // their time, so there the same place is another file's, and there is no cursor.
+            self.cursor = cursor.and_then(|n| self.position(&n)).or_else(|| {
+                let place = self.cursor.filter(|_| !self.downloads);
+                Some(place?.min(last?))
+            });
             self.anchor = anchor
                 .and_then(|n| self.position(&n))
                 .unwrap_or(self.cursor.unwrap_or(0));
@@ -169,9 +220,102 @@ impl Files {
             self.anchor = 0;
             self.scroll_y = 0.0;
         }
+        if let Some(i) = self.select_next.take().and_then(|n| self.position(&n)) {
+            self.selected.clear();
+            self.click(i, false, false);
+        }
     }
 
-    /// Orders the list anew; what is selected and the keyboard's row go with their entries.
+    /// The entries that match the query.
+    fn narrow_down(&mut self) {
+        let query = fold(&self.query);
+        let all = self.all.iter();
+        self.entries = all
+            .filter(|e| query.is_empty() || fold(&e.name).contains(&query))
+            .cloned()
+            .collect();
+    }
+
+    /// Narrows the folder to the names that hold `query`. What goes out of view is no longer
+    /// selected.
+    pub fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.rearrange();
+        self.scroll_y = 0.0;
+    }
+
+    /// Makes the rows anew; what is selected and the keyboard's row go with their entries.
+    fn rearrange(&mut self) {
+        let names = self.selected_names();
+        let on = self
+            .cursor
+            .and_then(|c| self.entries.get(c))
+            .map(|e| e.name.clone());
+        self.narrow_down();
+        self.selected.clear();
+        self.select_names(&names);
+        self.cursor = on.and_then(|n| self.position(&n));
+        self.anchor = self.cursor.unwrap_or(0);
+        self.hover = None;
+    }
+
+    /// The folder itself has nothing in it, whatever is searched for.
+    pub fn folder_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// Forgets the listing, when the folder could not be read.
+    pub fn clear(&mut self) {
+        self.all.clear();
+        self.entries.clear();
+        self.query.clear();
+        self.searching = false;
+        self.select_next = None;
+        self.selected.clear();
+        self.cursor = None;
+        self.scroll_y = 0.0;
+    }
+
+    /// The one entry that is selected and may be renamed, as its path and name.
+    pub fn renamable(&self) -> Option<(String, String)> {
+        let mut chosen = self.selected.iter();
+        let (i, None) = (*chosen.next()?, chosen.next()) else {
+            return None;
+        };
+        let path = self.child(i)?;
+        let name = self.entries.get(i)?.name.clone();
+        heliograph_core::deletable(&self.roots, &path).then_some((path, name))
+    }
+
+    /// Why `name` cannot be given to a new folder, or to the entry called `own`.
+    pub fn name_problem(&self, name: &str, own: Option<&str>) -> Option<NameProblem> {
+        let lower = name.to_lowercase();
+        let taken = |e: &PhoneEntry| Some(e.name.as_str()) != own && e.name.to_lowercase() == lower;
+        if name.trim().is_empty() {
+            Some(NameProblem::Blank)
+        } else if name.contains(['/', '\\']) {
+            Some(NameProblem::Slash)
+        } else if name == "." || name == ".." {
+            Some(NameProblem::Dots)
+        } else if name.len() > 255 {
+            Some(NameProblem::Long)
+        } else if self.all.iter().any(taken) {
+            Some(NameProblem::Taken)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the folder is where the camera puts pictures, or one below it.
+    pub fn in_camera(&self) -> bool {
+        let path = self.path.to_lowercase();
+        self.roots.iter().any(|r| {
+            let dcim = format!("{}/dcim", r.trim_end_matches('/').to_lowercase());
+            path.strip_prefix(&dcim)
+                .is_some_and(|below| below.is_empty() || below.starts_with('/'))
+        })
+    }
+
     /// Something is selected, and none of it is a folder that the phone needs.
     pub fn can_delete(&self) -> bool {
         let folder = |i: &usize| self.entries.get(*i).is_some_and(|e| e.folder);
@@ -185,24 +329,16 @@ impl Files {
             })
     }
 
+    /// Orders the list anew; what is selected and the keyboard's row go with their entries.
     pub fn set_sort(&mut self, sort: Sort) {
-        let names = self.selected_names();
-        let on = self
-            .cursor
-            .and_then(|c| self.entries.get(c))
-            .map(|e| e.name.clone());
         self.sort = sort;
-        self.entries.sort_by(|a, b| sort.compare(a, b));
-        self.selected.clear();
-        self.select_names(&names);
-        self.cursor = on.and_then(|n| self.position(&n));
-        self.anchor = self.cursor.unwrap_or(0);
-        self.hover = None;
+        self.all.sort_by(|a, b| sort.compare(a, b));
+        self.rearrange();
     }
 
     /// Whether most of the files are pictures and videos.
     pub fn mostly_pictures(&self) -> bool {
-        let files = self.entries.iter().filter(|e| !e.folder);
+        let files = self.all.iter().filter(|e| !e.folder);
         let (mut all, mut pictures) = (0, 0);
         for e in files {
             all += 1;

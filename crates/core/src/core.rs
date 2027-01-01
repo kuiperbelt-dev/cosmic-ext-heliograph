@@ -6,6 +6,7 @@ use crate::find::Network;
 use crate::history::History;
 use crate::identity::Identity;
 use crate::look::Looks;
+use crate::notifications::Notes;
 use crate::packet::{self, Packet};
 use crate::pairing::{self, Effect, Input, PairState};
 use crate::phonefs::{self, Folders};
@@ -162,6 +163,12 @@ pub enum Event {
         id: String,
         name: String,
     },
+    /// Entries of a sent folder that did not go: links, pipes, devices and unusable names. Comes
+    /// before the folder's `FileSent`.
+    LeftOut {
+        id: String,
+        count: u32,
+    },
     FileProgress {
         id: String,
         transfer: u64,
@@ -174,6 +181,31 @@ pub enum Event {
         id: String,
     },
     HistoryChanged,
+    /// A phone's list of notifications changed.
+    NotificationsChanged {
+        id: String,
+    },
+    /// A phone's notification switches or apps changed.
+    NotificationSettingsChanged {
+        id: String,
+    },
+    /// A notification that has a popup by its app's choice is new or changed. `alert` asks for one
+    /// to be raised; without it only a popup that is still open is replaced.
+    NotificationPopup {
+        id: String,
+        number: u64,
+        alert: bool,
+    },
+    /// A notification's popup goes.
+    NotificationGone {
+        id: String,
+        number: u64,
+    },
+    /// A notification's popup was clicked.
+    ShowNotification {
+        id: String,
+        number: u64,
+    },
     /// A phone's picture switch or folder changed.
     PictureSettingsChanged {
         id: String,
@@ -251,7 +283,8 @@ pub(crate) struct Dev {
 #[derive(Default)]
 pub(crate) struct State {
     pub devices: HashMap<String, Dev>,
-    pub connecting: HashSet<String>,
+    /// The connections being opened: the device id and the address.
+    pub connecting: HashSet<(String, SocketAddr)>,
     pub next_conn: u64,
     /// When a connection was last opened to an address.
     pub dialed: HashMap<IpAddr, std::time::Instant>,
@@ -277,6 +310,7 @@ pub(crate) struct Inner {
     pub folders: Folders,
     pub sends: Sends,
     pub clip: Mutex<ClipState>,
+    pub notes: Notes,
     pub history: History,
     /// The folder chosen for received files, in place of the one the daemon was started with.
     pub received_in: Mutex<Option<PathBuf>>,
@@ -345,6 +379,7 @@ impl Core {
                 .and_then(|b| serde_json::from_slice(&b).ok()),
         );
         let clip = Mutex::new(ClipState::open(&cfg.state_dir)?);
+        let notes = Notes::open(&cfg.state_dir)?;
         let paired: Vec<String> = devices.keys().cloned().collect();
         let core = Core {
             inner: Arc::new(Inner {
@@ -368,6 +403,7 @@ impl Core {
                 folders: Folders::default(),
                 sends: Sends::default(),
                 clip,
+                notes,
                 history,
                 received_in,
             }),
@@ -391,11 +427,13 @@ impl Core {
         Ok(core)
     }
 
-    /// Stops every task of this core.
+    /// Stops every task of this core and finishes writing what is kept on disk.
     pub fn shutdown(&self) {
         self.inner.stop.send_replace(true);
         self.lock().devices.values_mut().for_each(|d| d.link = None);
         self.end_folders();
+        self.inner.history.save();
+        self.inner.notes.flush();
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
@@ -698,18 +736,24 @@ impl Core {
                 });
             }
         }
+        // Before the list of devices goes out, so that the window reads the offer with it.
+        if paired {
+            self.offer_pictures(id);
+        }
         for e in events {
             self.emit(e);
         }
         if unpaired {
             self.forget_pictures(id);
             self.forget_clipboard(id);
+            self.forget_notifications(id);
             self.cancel_sends_to(id);
             self.forget_looks(id);
             self.forget_folder(id);
         }
         if paired {
             self.watch_pictures(id);
+            self.ask_notifications(id);
         }
         true
     }

@@ -54,6 +54,8 @@ pub struct PictureSettings {
     pub folder: PathBuf,
     /// The pictures from before the switch was turned on are being fetched too.
     pub older: bool,
+    /// The question whether to copy pictures has not been answered.
+    pub offer: bool,
 }
 
 /// The check under way, and how the last one ended.
@@ -86,6 +88,9 @@ struct Record {
     /// When the switch was last turned on, on this computer's clock.
     since_ms: i64,
     older: bool,
+    /// Set by a new pairing until the switch is set. A record without it is answered.
+    #[serde(default)]
+    offer: bool,
     /// Keys of the pictures that have arrived or were sent from here, so one deleted here is not fetched again.
     copied: BTreeSet<String>,
     /// SHA-256 of the content of those pictures, so one renamed or dated anew on the phone is not
@@ -395,7 +400,19 @@ impl Core {
             on: r.on,
             folder: r.folder.unwrap_or_else(|| self.default_folder(id, &name)),
             older: r.older,
+            offer: r.offer,
         })
+    }
+
+    /// A phone that was just paired is asked once whether its pictures are to be copied.
+    pub(crate) fn offer_pictures(&self, id: &str) {
+        let offered = self.change_pictures(id, |_, _, r| {
+            r.offer = !r.on;
+            Ok(())
+        });
+        if offered.is_err() {
+            cosmic_ext_log::error!("unsaved", "The picture settings could not be saved");
+        }
     }
 
     pub fn picture_status(&self, id: &str) -> Result<PictureStatus, CoreError> {
@@ -414,6 +431,7 @@ impl Core {
             }
             r.on = on;
             r.older &= on;
+            r.offer = false;
             Ok(())
         })
     }
