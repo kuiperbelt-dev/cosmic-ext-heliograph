@@ -1,33 +1,29 @@
-<img src="res/dev.kuiperbelt.Heliograph.svg" alt="" width="96" align="right">
+<img src="https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-heliograph/main/res/dev.kuiperbelt.Heliograph.svg" alt="" width="96" align="right">
 
 # Heliograph
 
 Connects your Android phone to your COSMIC desktop. Photos, files and copied text go back and forth over your own Wi-Fi, without a cable or an account.
 
-[Manual](docs/MANUAL.md) · [kuiperbelt.dev/heliograph](https://kuiperbelt.dev/heliograph/) · [What's new](CHANGELOG.md)
+[Manual](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/blob/main/docs/MANUAL.md) · [kuiperbelt.dev/heliograph](https://kuiperbelt.dev/heliograph/) · [What's new](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/blob/main/CHANGELOG.md)
 
-![Heliograph with a phone's notifications, stacked by app, and its latest pictures](docs/images/overview.png)
+![Heliograph with a phone's notifications, stacked by app, and its latest pictures](https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-heliograph/main/docs/images/overview.png)
 
 The phone's notifications show up on the computer, and you can answer messages from there. New photos are copied to your Pictures folder. You can look through the phone's files without copying them first, drag them into your file manager, and make the phone ring when you can't find it. The phone runs the free [KDE Connect](https://kdeconnect.kde.org) app, so there's nothing of mine to install on it.
 
 ## Install
 
-Add my package source once, and you get updates with the rest of your system:
+For Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Heliograph is made for COSMIC; the panel icon doesn't work without it.
+
+On Pop!_OS, Ubuntu and Debian, add my package source once, and you get updates with the rest of your system:
 
 ```sh
-curl -LO https://apt.kuiperbelt.dev/kuiperbelt-archive.deb
+wget https://apt.kuiperbelt.dev/kuiperbelt-archive.deb
 sudo apt install ./kuiperbelt-archive.deb
 sudo apt update
 sudo apt install cosmic-ext-heliograph
 ```
 
 After that all my apps are in COSMIC Store too.
-
-If you'd rather not add it, download the `.deb` from the [releases page](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/releases), open a terminal in the folder it's in, and run:
-
-```sh
-sudo apt install ./cosmic-ext-heliograph_*_amd64.deb
-```
 
 On Fedora:
 
@@ -37,7 +33,7 @@ sudo curl -Lo /etc/yum.repos.d/kuiperbelt.repo \
 sudo dnf install cosmic-ext-heliograph
 ```
 
-It's for Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Heliograph is made for COSMIC; the panel icon doesn't work without it.
+To install without the package source, download the `.deb` from the [releases page](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/releases), open a terminal in that folder and run `sudo apt install ./cosmic-ext-heliograph_*_amd64.deb`. The Fedora `.rpm` is on the same page.
 
 If you also install [Previewer](https://github.com/kuiperbelt-dev/cosmic-ext-previewer), pictures and files from the phone open in it.
 
@@ -48,7 +44,7 @@ If you also install [Previewer](https://github.com/kuiperbelt-dev/cosmic-ext-pre
 3. In KDE Connect on the phone, open this computer and allow what you want to use. Photos and files need **Filesystem access**.
 4. Turn on **Copy new pictures** and **Share copied text** on the Overview.
 
-Before you need **Find my phone**, allow KDE Connect to show full screen notifications in Android's own Settings. Without that, a phone with its screen off doesn't ring. The [manual](docs/MANUAL.md#find-my-phone) says where that is.
+Before you need **Find my phone**, allow KDE Connect to show full screen notifications in Android's own Settings. Without that, a phone with its screen off doesn't ring. The [manual](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/blob/main/docs/MANUAL.md#find-my-phone) says where that is.
 
 | Key | Does |
 |---|---|
@@ -93,19 +89,15 @@ just build-release
 sudo just install
 ```
 
-`tools/build-deb.sh` makes the `.deb`. Run it on Ubuntu 24.04 with Rust installed; it gets the rest with `apt`.
-
-`just test` needs no phone and stays on your computer. [docs/DESIGN.md](docs/DESIGN.md) explains how it works inside.
-
 ## Feedback and contributing
 
 My apps don't phone home, so I only know what you tell me. What broke, what's missing, what gets on your nerves? [Send feedback](https://kuiperbelt.dev/feedback/) or open an [issue](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/issues). Tell me if you like something, too, and which phone you use.
 
-If you like to tinker, it's all here. Take Heliograph apart, build your own version, send me a pull request.
+If you like to tinker, it's all here. Take Heliograph apart, build your own version, send me a pull request. [docs/DESIGN.md](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/blob/main/docs/DESIGN.md) explains how it works inside.
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE). [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) lists everything built into it.
+[AGPL-3.0-or-later](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/blob/main/LICENSE). [THIRD-PARTY-LICENSES.md](https://github.com/kuiperbelt-dev/cosmic-ext-heliograph/blob/main/THIRD-PARTY-LICENSES.md) lists everything built into it.
 
 COSMIC is a trademark of System76, Inc. KDE Connect is made by the KDE community. Heliograph is an independent project and is not affiliated with or endorsed by either.
 
