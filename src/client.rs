@@ -233,7 +233,25 @@ pub type Icons = Vec<(String, Vec<u8>)>;
 /// What a phone shows, with the icons that are not among `known`; `None` when it could not be
 /// asked.
 pub async fn notes(p: &Proxy<'static>, id: &str, known: Vec<String>) -> Option<(Vec<Note>, Icons)> {
-    let raw: Vec<Dict> = call(p, "Notifications", &(id,)).await.ok()?;
+    listed(p, "Notifications", id, known).await
+}
+
+/// The same for what was cleared in the last day.
+pub async fn cleared(
+    p: &Proxy<'static>,
+    id: &str,
+    known: Vec<String>,
+) -> Option<(Vec<Note>, Icons)> {
+    listed(p, "ClearedNotifications", id, known).await
+}
+
+async fn listed(
+    p: &Proxy<'static>,
+    method: &'static str,
+    id: &str,
+    known: Vec<String>,
+) -> Option<(Vec<Note>, Icons)> {
+    let raw: Vec<Dict> = call(p, method, &(id,)).await.ok()?;
     let list: Vec<Note> = raw.iter().filter_map(Note::from_dict).collect();
     let mut names: Vec<&String> = list
         .iter()

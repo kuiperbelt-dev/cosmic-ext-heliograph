@@ -190,14 +190,18 @@ notification, ready for a reply where one is possible. When a notification is re
 
 - **Overview** stacks them by app, above the pictures: the newest of each, for the three apps with the newest. **Show
   all** shows every app.
-- **4 more** under a notification opens the rest of that app's. **Clear these** then clears them all.
+- A number on the right, such as **4**, is how many that app has. A click on it or on the words opens the stack, and
+  another closes it. **Clear these** clears an open stack.
 - **Reply** opens a line under the message. Enter sends it. If it cannot be sent, what you typed stays and a line says why.
 - Some apps use one notification for all chats. If it turns into another conversation while you type, **Send** turns
   gray; press **Reply** again to answer the new one.
-- The cross clears a notification, on the phone too. **Clear all** clears all that are listed, also behind **Show all**.
-  Some cannot be cleared, and have no cross.
+- The cross clears a notification, on the phone too. On a closed stack it clears all of that app's. **Clear all** clears
+  all that are listed, also behind **Show all**. Some cannot be cleared, and have no cross.
+- **View > Recently cleared** (Ctrl+H, or the clock above the list) has what was cleared in the last 24 hours, here or
+  on the phone, to read again. It is not saved to disk and is gone when the computer restarts. **Empty list**
+  empties it at once.
 - Right-click a notification for **Only list this app** and **Never show this app**.
-- The [panel icon](#the-panel-icon) shows the same three apps, with **Reply**.
+- The [panel icon](#the-panel-icon) shows the same three apps, with an arrow for **Reply**.
 - While the pointer is on the list, or a reply is open, new notifications wait, so that nothing moves. The list also
   does not grow while the pointer is below it or text stands in **Link or text**.
 
@@ -213,6 +217,8 @@ The phone has to allow this once:
 The notifications appear within about a minute. Without the permission nothing arrives, and nothing says so.
 
 - Silent notifications get no popup.
+- A popup stays for 5 seconds, COSMIC's limit, and then moves to COSMIC's notification list. For 8 seconds, put
+  `Some(8000)` into the file `~/.config/cosmic/com.system76.CosmicNotifications/v1/max_timeout_normal`.
 - In KDE Connect, **Plugin settings > Notification sync** chooses which apps are sent. With its option **Send
   notifications only if the screen is off**, there is no popup while the phone is in use.
 - Notification texts are not stored on the computer.
@@ -283,11 +289,13 @@ does not ring until that is tapped.
 A click on it shows:
 
 - the phone, its battery and **Find**
-- the newest [notifications](#phone-notifications) of three apps, with **Reply** and a cross to clear
+- the newest [notifications](#phone-notifications) of three apps, with an arrow to reply and a cross to clear
 - the last four pictures
 - **Send files…**
-- **Send what I copied**, which sends the text on the clipboard once, without turning on Share copied text
-- **Show pictures** and **Open Heliograph**
+- **Send what I copied**, when there is text on the clipboard: sends it once, without turning on Share copied text
+- **Show pictures**, when pictures are copied from this phone
+- **Recently cleared**, when something was cleared in the last 24 hours: opens the window with that list
+- **Open Heliograph**
 
 With several phones it shows one, and the others to change to.
 
@@ -322,6 +330,7 @@ With several phones it shows one, and the others to change to.
 |---|---|
 | Ctrl+N | Add a phone |
 | Ctrl+1, Ctrl+2 | Overview, Phone files |
+| Ctrl+H | Recently cleared notifications |
 | F5 | Refresh |
 | F9 | Sidebar |
 | Ctrl+, | Settings |

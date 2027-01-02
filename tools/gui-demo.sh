@@ -682,10 +682,10 @@ note_scenes() { # THEME WIDTH HEIGHT [DENSITY]
     post "The Saturday morning trail work and breakfast planning group|Meet at the north gate"
     shot notes-long
     if [ $SIZE = wide ]; then
-        click 372 294; shot notes-stack; click 372 294
+        click 372 250; shot notes-stack; click 372 250
         click 909 203; shot notes-all
-        point 450 368; vi rightclick; sleep 1; shot notes-menu
-        click 470 388; sleep 1
+        point 450 310; vi rightclick; sleep 1; shot notes-menu
+        click 470 330; sleep 1
         check "the menu sets the app to list only" \
             grep -q '"Doorbell":"list"' "$H/state/notifications/$ID.json"
     fi
@@ -725,6 +725,11 @@ note_clearing_scenes() { # THEME
     shot notes-cleared
     check "Clear all leaves nothing that can be cleared on the phone" \
         bash -c "$(declare -f api); ! api Notifications s '$ID' | grep -q '\"clearable\" b true'"
+
+    ctrl h; shot notes-recently-cleared
+    check "what was cleared can be read again" \
+        bash -c "$(declare -f api); api ClearedNotifications s '$ID' | grep -q 'Minutes of June'"
+    wkey -k Escape
 
     # The only one, cleared with its cross, and then a new one with the pointer still there.
     post "Sam Rivera|First message"
@@ -776,11 +781,25 @@ note_panel_scenes() { # THEME WIDTH HEIGHT [DENSITY]
     [ -z "${4:-}" ] || return 0
     # The first entry's Reply. Typing cannot be shown here: sway leaves the keyboard with the floating stand-in for
     # the panel, not with its popup.
-    click 998 214; shot notes-popup-reply
+    click 1018 214; shot notes-popup-reply
 
     desktop "$1" 1100 720
     paired --posted --many 60; daemon; linked; with_pictures; panel_icon
     press_icon; click 838 199; shot notes-popup-stack
+    click 838 114; shot notes-popup-closed-again
+    click 970 204; shot notes-popup-number
+
+    desktop "$1" 1100 720
+    paired --posted; daemon; linked; with_pictures; panel_icon
+    press_icon; point 1060 214; sleep 1; shot notes-popup-cross
+    click 1060 214; sleep 1; shot notes-popup-crossed
+    check "the cross of a closed stack clears all of it" \
+        bash -c "$(declare -f api); ! api Notifications s '$ID' | grep -q Messages"
+    check "and nothing of another app" bash -c "$(declare -f api); api Notifications s '$ID' | grep -q Doorbell"
+    click 831 584; sleep 4
+    check "the popup opens the window with what was cleared" grep -q "The window has started" "$LOG"
+    shot notes-popup-cleared
+    close_opened_window
 }
 
 # The entry in the menu of COSMIC Files, with the real cosmic-files and the scene's own settings.
@@ -899,7 +918,7 @@ for THEME in ${THEMES:-dark light}; do
     point 700 318; vi rightclick; sleep 1; shot context-menu; wkey -k Escape
     click 183 23; shot menu-view; wkey -k Escape
     ctrl slash; shot shortcuts; wkey -k Escape
-    click 183 23; click 229 274; shot about; wkey -k Escape
+    click 183 23; click 229 425; shot about; wkey -k Escape
 
     # A file that changed on the phone after it was listed is kept, and the window says why.
     wkey -k Escape

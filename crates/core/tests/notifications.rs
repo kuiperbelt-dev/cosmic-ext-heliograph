@@ -128,6 +128,9 @@ async fn the_texts_of_notifications_are_not_written_to_disk() {
     rig.core
         .set_notification_app(rig.id(), "Chat", heliograph_core::Choice::List)
         .unwrap();
+    rig.core.remove_notification(rig.id(), number).unwrap();
+    let cleared = rig.core.cleared_notifications(rig.id());
+    assert_eq!(cleared[0].text, "the walrus code");
     rig.core.shutdown();
 
     // The app's name and the choice are kept.

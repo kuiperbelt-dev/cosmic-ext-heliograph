@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-ext-heliograph"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "cosmic-ext-log",
@@ -1111,6 +1111,7 @@ version = "0.1.0"
 dependencies = [
  "cosmic-ext-new-id",
  "iced_accessibility",
+ "libc",
  "libcosmic",
  "ron",
  "serde",
@@ -2599,7 +2600,7 @@ checksum = "95505c38b4572b2d910cecb0281560f54b440a19336cbbcb27bf6ce6adc6f5a8"
 
 [[package]]
 name = "heliograph-core"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "cosmic-ext-log",

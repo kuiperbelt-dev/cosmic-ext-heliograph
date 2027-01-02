@@ -46,6 +46,10 @@ trait Notifications {
     fn action_invoked(&self, id: u32, action: String) -> zbus::Result<()>;
 }
 
+/// Milliseconds a phone notification's popup asks to stay. COSMIC allows 5 seconds unless its
+/// settings say otherwise, and takes 3 when nothing is asked.
+const PHONE_POPUP: i32 = 8000;
+
 /// What the buttons of a notification act on.
 struct Shared {
     open: Option<Opens>,
@@ -224,7 +228,14 @@ impl Shower<'_> {
         let sent = self
             .bus
             .notify(
-                APP_NAME, replaces, APP_ID, &title, &body, &actions, hints, -1,
+                APP_NAME,
+                replaces,
+                APP_ID,
+                &title,
+                &body,
+                &actions,
+                hints,
+                PHONE_POPUP,
             )
             .await;
         match sent {

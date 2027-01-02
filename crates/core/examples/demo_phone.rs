@@ -222,6 +222,21 @@ fn badge() -> Vec<u8> {
     png.into_inner()
 }
 
+/// An envelope in white only, as most apps' icons are.
+fn envelope() -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(96, 96, |x, y| {
+        let inside = (8..88).contains(&x) && (20..76).contains(&y);
+        let fold = 20 + 32 - (48 - x as i32).abs() * 32 / 40;
+        let white = inside && (y as i32 - fold).abs() > 4;
+        image::Rgba([255, 255, 255, if white { 255 } else { 0 }])
+    });
+    let mut png = Cursor::new(vec![]);
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("a picture");
+    png.into_inner()
+}
+
 /// What the made-up phone shows: a message to reply to, one with an icon, a group and a silent one.
 fn notifications() -> Vec<(serde_json::Value, Option<Vec<u8>>)> {
     let now = SystemTime::now()
@@ -247,7 +262,7 @@ fn notifications() -> Vec<(serde_json::Value, Option<Vec<u8>>)> {
         "demo-2",
         "Doorbell",
         "Front door",
-        "Somebody is at the door",
+        "Somebody is at the door and has put down a parcel on the bench beside the gate",
         23,
     );
     let icon = badge();
@@ -262,7 +277,11 @@ fn notifications() -> Vec<(serde_json::Value, Option<Vec<u8>>)> {
     );
     crew["groupName"] = "Trail crew".into();
     crew["requestReplyId"] = "reply-3".into();
-    let mail = body("demo-4", "Mail", "Trail association", "Minutes of June", 90);
+    // An app that leaves its long text empty: the ticker still has it.
+    let mut mail = body("demo-4", "Mail", "Trail association", "", 90);
+    mail["ticker"] = "Trail association: Minutes of June".into();
+    let letter = envelope();
+    mail["payloadHash"] = format!("{:x}", md5::Md5::digest(&letter)).into();
     let mail2 = body("demo-5", "Mail", "Alex Kim", "Photos from Sunday", 130);
     let mail3 = body(
         "demo-6",
@@ -272,11 +291,16 @@ fn notifications() -> Vec<(serde_json::Value, Option<Vec<u8>>)> {
         200,
     );
     let plan = body("demo-7", "Calendar", "Dentist", "Tomorrow at 9:30", 240);
-    let plain = [crew, mail, mail2, mail3, plan].map(|n| (n, None));
-    [(sam, None), (door, Some(icon))]
-        .into_iter()
-        .chain(plain)
-        .collect()
+    let plain = [mail2, mail3, plan].map(|n| (n, None));
+    [
+        (sam, None),
+        (door, Some(icon)),
+        (crew, None),
+        (mail, Some(letter)),
+    ]
+    .into_iter()
+    .chain(plain)
+    .collect()
 }
 
 /// A new message that can be answered.

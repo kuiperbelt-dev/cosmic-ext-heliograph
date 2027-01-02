@@ -240,9 +240,7 @@ fn notifications<'a>(app: &'a Applet, d: &Device) -> Option<Element<'a, Message>
         .padding([0, sp.space_m]);
     // An open stack can be taller than the screen.
     let list = container(cosmic::widget::scrollable(list)).max_height(LIST);
-    Some(ui::notes::watch(list, |on| {
-        Message::Note(Act::OverList(on))
-    }))
+    Some(list.into())
 }
 
 fn popup(app: &Applet) -> Element<'_, Message> {
@@ -277,8 +275,8 @@ fn popup(app: &Applet) -> Element<'_, Message> {
                     list = list.push(divider());
                 }
             }
-            all.push(list.into());
             let top = all.len();
+            all.push(list.into());
             if let Some(line) = pictures(app).filter(|_| d.offers_files()) {
                 all.push(line);
             }
@@ -297,28 +295,36 @@ fn popup(app: &Applet) -> Element<'_, Message> {
                 Command::SendFiles.words(),
                 on.then_some(Message::SendFiles),
             ));
-            all.push(entry(
-                Some("format-justify-left-symbolic"),
-                fl!("send-what-copied"),
-                (on && app.copied.is_some()).then_some(Message::SendCopied),
-            ));
-            if d.offers_files() {
+            // What cannot do anything is not there.
+            if on && app.copied.is_some() {
+                all.push(entry(
+                    Some("format-justify-left-symbolic"),
+                    fl!("send-what-copied"),
+                    Some(Message::SendCopied),
+                ));
+            }
+            if d.offers_files() && folder.is_some() {
                 all.push(entry(
                     Some("folder-symbolic"),
                     fl!("show-pictures"),
-                    folder.map(|_| Message::ShowPictures),
+                    Some(Message::ShowPictures),
                 ));
             }
             if let Some(note) = &app.note {
                 all.push(words(note.clone()));
             }
             all.push(divider());
+            if app.cleared.as_ref() == Some(&d.id) {
+                all.push(entry(None, fl!("menu-cleared"), Some(Message::OpenCleared)));
+            }
             all.push(open());
             let below = column::with_children(all.split_off(top))
                 .spacing(sp.space_xxxs)
                 .width(Length::Fill);
+            // An entry can be of one line or two, so new ones wait also while the pointer is
+            // below them.
             all.push(ui::notes::watch(below, |on| {
-                Message::Note(Act::OverRest(on))
+                Message::Note(Act::OverList(on))
             }));
         }
     }

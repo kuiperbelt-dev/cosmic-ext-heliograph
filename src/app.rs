@@ -27,6 +27,7 @@ use cosmic::{Application, Element};
 use cosmic_ext_parts::files_menu;
 use cosmic_ext_parts::menus::Menus;
 use cosmic_ext_parts::search;
+use cosmic_ext_parts::transfer::Load;
 use futures::StreamExt;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -108,6 +109,7 @@ pub enum View {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawer {
+    Cleared,
     Settings,
     Shortcuts,
     About,
@@ -310,6 +312,7 @@ pub enum Message {
     FileRight(PathBuf),
     /// What a phone with this id shows now.
     Notes(String, Option<(Vec<model::Note>, client::Icons)>),
+    Cleared(String, (Vec<model::Note>, client::Icons)),
     NoteSettings(String, Option<NoteSettings>),
     Note(notes::Act),
     /// The right button on a notification.
@@ -351,6 +354,8 @@ pub enum Message {
     DragBegin,
     /// The folder that shows the phone's storage, for the drag of this number.
     DragReady(u64, Result<String, String>),
+    /// What the drag of this number takes along: the files, and the portal's key for them.
+    DragLoad(u64, Vec<std::path::PathBuf>, Option<String>),
     /// The files are on the pointer.
     DragOut,
     /// The button went up without a drag.
@@ -455,6 +460,8 @@ pub struct App {
     /// What each phone shows, by its id.
     pub notes: HashMap<String, Notes>,
     pub note_pictures: ui::notes::Pictures,
+    /// What was cleared lately on the phone with this id.
+    pub cleared: (String, Vec<model::Note>),
     /// The notification settings of the phone with this id.
     pub note_settings: Option<(String, NoteSettings)>,
     /// The notification the context menu is about.
@@ -497,7 +504,9 @@ pub struct Drag {
     /// The paths on the phone.
     pub paths: Vec<String>,
     pub label: String,
-    pub load: Option<ui::drag::Load>,
+    /// The preview of a file that is dragged alone.
+    pub looks: Option<cosmic::widget::image::Handle>,
+    pub load: Option<Load>,
 }
 
 /// Whether a closed surface ends the app. libcosmic reports every surface that closes, popup
@@ -846,6 +855,22 @@ impl App {
         }
     }
 
+    fn keep_pictures(&mut self, icons: client::Icons) {
+        for (name, png) in icons {
+            self.note_pictures
+                .insert(name, ui::notes::Picture::new(png));
+        }
+    }
+
+    /// What was cleared lately on the phone in view.
+    pub fn cleared(&self) -> &[model::Note] {
+        if self.cleared.0 == self.phone.id {
+            &self.cleared.1
+        } else {
+            &[]
+        }
+    }
+
     fn notes_arrived(
         &mut self,
         id: String,
@@ -854,10 +879,7 @@ impl App {
         let Some((list, icons)) = answer else {
             return Task::none();
         };
-        for (name, png) in icons {
-            let handle = widget::image::Handle::from_bytes(png);
-            self.note_pictures.insert(name, handle);
-        }
+        self.keep_pictures(icons);
         let typing = id == self.phone.id && !self.phone.text.is_empty();
         let notes = self.notes.entry(id).or_default();
         notes.set_away(self.away);
@@ -866,8 +888,14 @@ impl App {
         self.show_wanted()
     }
 
-    /// Goes to the phone of a clicked popup, and to the notification once it is here.
+    /// Goes to the phone of a clicked popup, and to the notification once it is here. Number 0 is
+    /// the list of cleared ones.
     fn popup_clicked(&mut self, id: String, number: u64) -> Task<Message> {
+        if number == 0 {
+            let go = self.go(Page::Phone(id));
+            self.drawer = Some(Drawer::Cleared);
+            return Task::batch([go, self.load_view()]);
+        }
         self.wanted = Some((id.clone(), number));
         self.drawer = None;
         self.view = View::Overview;
@@ -1091,6 +1119,7 @@ impl Application for App {
             prefs,
             notes: HashMap::new(),
             note_pictures: HashMap::new(),
+            cleared: Default::default(),
             note_settings: None,
             pressed_note: None,
             wanted: None,
@@ -1464,6 +1493,10 @@ impl App {
             Message::Clipboards(settings) => return self.set_clipboard(settings),
             Message::Shown => {}
             Message::Notes(id, answer) => return self.notes_arrived(id, answer),
+            Message::Cleared(id, (list, icons)) => {
+                self.keep_pictures(icons);
+                self.cleared = (id, list);
+            }
             Message::NoteSettings(id, settings) => {
                 if id == self.phone.id {
                     self.note_settings = settings.map(|s| (id, s));
@@ -1569,6 +1602,7 @@ impl App {
             Message::RowRelease(i) => return self.row_release(i),
             Message::DragBegin => return self.drag_begin(),
             Message::DragReady(serial, folder) => return self.drag_ready(serial, folder),
+            Message::DragLoad(serial, files, key) => self.drag_load(serial, &files, key),
             // The window hears nothing of the release once the files are on the pointer.
             Message::DragOut | Message::DragEnd => {
                 (self.pressed, self.drag, self.button_down) = (None, None, false);

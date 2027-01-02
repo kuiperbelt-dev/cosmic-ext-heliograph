@@ -2,7 +2,6 @@
 
 pub mod add;
 pub mod dialog;
-pub mod drag;
 pub mod files;
 pub mod help;
 pub mod notes;
@@ -104,6 +103,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Folder(fl!("menu-sort"), sort),
         Item::Divider,
         item(Command::Refresh, true),
+        item(Command::Cleared, phone.is_some()),
         Item::Divider,
         item(Command::Settings, true),
         item(Command::Shortcuts, true),
@@ -299,9 +299,43 @@ pub fn tile_of<'a, M: 'static>(handle: icon::Handle, size: f32, glyph: u16) -> E
         .into()
 }
 
+/// A white icon on a round tile that is dark in both themes.
+pub fn dark_tile<'a, M: 'static>(white: widget::image::Handle, size: f32) -> Element<'a, M> {
+    let class = theme::Container::custom(move |t: &Theme| {
+        let c = t.cosmic();
+        let background: Color = if c.is_dark {
+            c.palette.neutral_3.into()
+        } else {
+            c.palette.neutral_8.into()
+        };
+        container::Style {
+            background: Some(Background::Color(background)),
+            border: cosmic::iced::Border {
+                radius: c.radius_xl()[0].min(size / 2.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    });
+    let inside = Length::Fixed(size * 0.6);
+    container(widget::image(white).width(inside).height(inside))
+        .center_x(Length::Fixed(size))
+        .center_y(Length::Fixed(size))
+        .class(class)
+        .into()
+}
+
 /// The desktop's icons have no bell.
 pub fn bell() -> icon::Handle {
     let mut handle = icon::from_svg_bytes(include_bytes!("../../res/bell-symbolic.svg").as_slice());
+    handle.symbolic = true;
+    handle
+}
+
+/// The desktop's icons have an arrow for replying to all, but not to one.
+pub fn reply() -> icon::Handle {
+    let mut handle =
+        icon::from_svg_bytes(include_bytes!("../../res/reply-symbolic.svg").as_slice());
     handle.symbolic = true;
     handle
 }

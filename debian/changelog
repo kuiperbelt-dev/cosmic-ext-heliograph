@@ -1,3 +1,24 @@
+cosmic-ext-heliograph (0.5.0) unstable; urgency=medium
+
+  * View > Recently cleared (Ctrl+H) lists the notifications cleared in
+    the last 24 hours. The panel popup has it too.
+  * The panel popup is shorter: a number beside the app opens its stack,
+    messages have two lines, and what cannot be used is left out.
+  * White app icons stand on a dark tile, so they can be seen on a light
+    theme.
+  * Notifications that came without their text, such as Reddit's, now
+    show it where the phone sends it.
+  * Popups of phone notifications stay longer: 5 seconds instead of 3,
+    or up to 8 where COSMIC allows it.
+  * The cross of a closed stack of notifications clears the whole stack.
+  * Files dragged out of the phone's list can also go into apps that are
+    shut off from your files, such as many from Flathub. A text field
+    gets their names.
+  * A picture dragged out of the phone's list shows as a small copy on
+    the pointer.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Fri, 01 Jan 2027 20:03:21 -0500
+
 cosmic-ext-heliograph (0.2.0) unstable; urgency=medium
 
   * The phone's notifications appear on the computer. Allow notification

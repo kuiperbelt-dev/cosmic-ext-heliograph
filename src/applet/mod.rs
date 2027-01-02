@@ -52,6 +52,8 @@ pub enum Message {
     Escape,
     /// What the phone with this id shows now.
     Notes(String, Option<(Vec<Note>, client::Icons)>),
+    /// Whether something was cleared lately on the phone with this id.
+    HasCleared(String, bool),
     Note(notes::Act),
     Replied(String, u64, Result<(), String>),
     NoteCalled(String, Result<(), String>),
@@ -72,6 +74,8 @@ pub enum Message {
     OpenPicture(PathBuf),
     ShowPictures,
     OpenWindow,
+    /// The window with the list of cleared notifications.
+    OpenCleared,
     Token(TokenUpdate),
 }
 
@@ -93,6 +97,8 @@ pub struct Applet {
     /// What each phone shows, by its id.
     notes: HashMap<String, Notes>,
     note_pictures: ui::notes::Pictures,
+    /// The phone that something was cleared on lately.
+    cleared: Option<String>,
     /// The picture folder is being read; again afterwards when `stale`.
     reading: bool,
     stale: bool,
@@ -216,10 +222,18 @@ impl Applet {
             return Task::none();
         };
         let known = self.note_pictures.keys().cloned().collect();
-        self.ask(|p| async move {
+        let phone = id.clone();
+        let cleared = self.ask(|p| async move {
+            let list: Vec<model::Dict> = client::call(&p, "ClearedNotifications", &(&*phone,))
+                .await
+                .unwrap_or_default();
+            Message::HasCleared(phone, !list.is_empty())
+        });
+        let notes = self.ask(|p| async move {
             let answer = client::notes(&p, &id, known).await;
             Message::Notes(id, answer)
-        })
+        });
+        Task::batch([notes, cleared])
     }
 
     fn note_act(&mut self, act: notes::Act) -> Task<Message> {
@@ -408,6 +422,7 @@ impl cosmic::Application for Applet {
             thumbs: vec![],
             notes: HashMap::new(),
             note_pictures: HashMap::new(),
+            cleared: None,
             reading: false,
             stale: false,
             copied: None,
@@ -466,12 +481,13 @@ impl cosmic::Application for Applet {
             }
             Message::Notes(id, Some((list, icons))) => {
                 for (name, png) in icons {
-                    let handle = cosmic::widget::image::Handle::from_bytes(png);
-                    self.note_pictures.insert(name, handle);
+                    self.note_pictures
+                        .insert(name, ui::notes::Picture::new(png));
                 }
                 self.notes.entry(id).or_default().arrived(list);
             }
             Message::Notes(_, None) => {}
+            Message::HasCleared(id, any) => self.cleared = any.then_some(id),
             Message::Note(act) => return self.note_act(act),
             Message::Replied(id, number, result) => {
                 let why = result.err().map(|e| say::note(&e));
@@ -617,6 +633,15 @@ impl cosmic::Application for Applet {
             Message::ShowPictures => {
                 if let Some(folder) = self.settings().map(|s| s.folder.clone()) {
                     return self.start("xdg-open".into(), Some(folder.into()));
+                }
+            }
+            Message::OpenCleared => {
+                if let Some(id) = self.phone().map(|d| d.id.clone()) {
+                    return self.ask(|p| async move {
+                        // Without an answer the window opens as usual.
+                        let _ = client::call::<_, ()>(&p, "ShowCleared", &(&*id,)).await;
+                        Message::OpenWindow
+                    });
                 }
             }
             Message::OpenWindow => {

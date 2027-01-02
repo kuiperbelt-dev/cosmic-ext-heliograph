@@ -1,6 +1,6 @@
 [package]
 name = "cosmic-ext-heliograph"
-version = "0.2.0"
+version = "0.5.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "Phone connection for the COSMIC desktop, over the KDE Connect protocol"
@@ -13,7 +13,7 @@ exclude = ["vendor"]
 [dependencies]
 heliograph-core = { path = "crates/core" }
 # Sidebar, drawer, menus and empty page, the same in every one of the apps (vendor/README.md).
-cosmic-ext-parts = { path = "vendor/cosmic-ext-parts" }
+cosmic-ext-parts = { path = "vendor/cosmic-ext-parts", features = ["portal"] }
 # Lines for the system log.
 cosmic-ext-log = { path = "vendor/cosmic-ext-parts/log" }
 # Dates in the list of files and of what was sent.

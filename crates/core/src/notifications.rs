@@ -20,6 +20,9 @@ use tokio::sync::Semaphore;
 /// Notifications kept per phone, and apps listed per phone.
 const KEPT: usize = 100;
 const APPS: usize = 200;
+/// Cleared notifications kept per phone, and for how long.
+const CLEARED: usize = 100;
+const CLEARED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// Characters of each text.
 const NAME_CHARS: usize = 64;
 const TITLE_CHARS: usize = 256;
@@ -161,6 +164,8 @@ struct Phone {
     /// The file lags behind `stored`.
     unsaved: bool,
     entries: Vec<Entry>,
+    /// What was cleared here or on the phone and when, newest last. In memory only.
+    cleared: Vec<(Instant, Notification)>,
     icons: HashMap<String, Arc<Vec<u8>>>,
     /// Apps whose last new notification was silent on the phone.
     quiet: HashSet<String>,
@@ -195,6 +200,34 @@ impl Phone {
         numbers
     }
 
+    /// Takes out what matches as [`drop_where`](Phone::drop_where) does, and keeps it among the
+    /// cleared ones. What could not be cleared, such as a running download, only ends.
+    fn clear_where(&mut self, mut gone: impl FnMut(&Entry) -> bool) -> Vec<u64> {
+        let mut cleared = vec![];
+        let numbers = self.drop_where(|e| {
+            let go = gone(e);
+            if go && e.shown.clearable {
+                cleared.push(e.shown.clone());
+            }
+            go
+        });
+        for n in cleared {
+            // An app that posts and removes the same words again and again is there once.
+            self.cleared.retain(|(_, old)| {
+                (&old.app, &old.title, &old.text) != (&n.app, &n.title, &n.text)
+            });
+            self.cleared.push((Instant::now(), n));
+        }
+        self.forget_old();
+        let over = self.cleared.len().saturating_sub(CLEARED);
+        self.cleared.drain(..over);
+        numbers
+    }
+
+    fn forget_old(&mut self) {
+        self.cleared.retain(|(at, _)| at.elapsed() < CLEARED_FOR);
+    }
+
     /// Makes room for an icon by dropping those no notification uses. False when there is none.
     fn room_for_icon(&mut self, bytes: usize) -> bool {
         let used = |icons: &HashMap<String, Arc<Vec<u8>>>| -> usize {
@@ -202,8 +235,11 @@ impl Phone {
         };
         if used(&self.icons) + bytes > ICONS_BYTES {
             let entries = &self.entries;
-            self.icons
-                .retain(|hash, _| entries.iter().any(|e| e.shown.icon == *hash));
+            let cleared = &self.cleared;
+            self.icons.retain(|hash, _| {
+                entries.iter().any(|e| e.shown.icon == *hash)
+                    || cleared.iter().any(|(_, n)| n.icon == *hash)
+            });
         }
         used(&self.icons) + bytes <= ICONS_BYTES
     }
@@ -345,6 +381,21 @@ fn messages(p: &Packet) -> Vec<(String, String)> {
         .collect()
 }
 
+fn newest_first(mut all: Vec<Notification>) -> Vec<Notification> {
+    all.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then(b.number.cmp(&a.number)));
+    all
+}
+
+/// The text behind the title in the ticker, which is there also for an app whose long text is empty.
+fn text_of_ticker(p: &Packet) -> String {
+    let title = p.str_field("title").unwrap_or("");
+    let text = p
+        .str_field("ticker")
+        .filter(|_| !title.is_empty())
+        .and_then(|t| t.strip_prefix(title)?.strip_prefix(": "));
+    clean(text.unwrap_or(""), TEXT_CHARS, true)
+}
+
 /// Whether the newest thing a notification says is `reply` from someone else than `to`: the app
 /// showing it back.
 fn echoes(n: &Notification, reply: &str, to: Option<&str>) -> bool {
@@ -429,7 +480,7 @@ impl Core {
             return;
         }
         let gone = match self.notes().phones.get_mut(id) {
-            Some(p) if p.asks == asks => p.drop_where(|e| e.stale),
+            Some(p) if p.asks == asks => p.clear_where(|e| e.stale),
             _ => return,
         };
         self.notifications_gone(id, gone);
@@ -464,7 +515,7 @@ impl Core {
         };
         if p.bool_field("isCancel") == Some(true) {
             let gone = match self.notes().phones.get_mut(id) {
-                Some(phone) => phone.drop_where(|e| e.key == key),
+                Some(phone) => phone.clear_where(|e| e.key == key),
                 None => return,
             };
             self.notifications_gone(id, gone);
@@ -497,7 +548,10 @@ impl Core {
             .unwrap_or_default();
         let conversation = messages(p);
         let mut title = field(p, "title", TITLE_CHARS, false);
-        let text = field(p, "text", TEXT_CHARS, true);
+        let mut text = field(p, "text", TEXT_CHARS, true);
+        if text.is_empty() {
+            text = text_of_ticker(p);
+        }
         if title.is_empty() && text.is_empty() {
             title = field(p, "ticker", TITLE_CHARS, false);
         }
@@ -725,9 +779,25 @@ impl Core {
         let Some(phone) = inside.phones.get(id) else {
             return vec![];
         };
-        let mut all: Vec<Notification> = phone.entries.iter().map(|e| e.shown.clone()).collect();
-        all.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then(b.number.cmp(&a.number)));
-        all
+        newest_first(phone.entries.iter().map(|e| e.shown.clone()).collect())
+    }
+
+    /// What was cleared in the last day, here or on the phone, newest first.
+    pub fn cleared_notifications(&self, id: &str) -> Vec<Notification> {
+        let mut inside = self.notes();
+        let Some(phone) = inside.phones.get_mut(id) else {
+            return vec![];
+        };
+        phone.forget_old();
+        newest_first(phone.cleared.iter().map(|(_, n)| n.clone()).collect())
+    }
+
+    /// Empties the list of cleared notifications.
+    pub fn forget_cleared(&self, id: &str) {
+        if let Some(phone) = self.notes().phones.get_mut(id) {
+            phone.cleared.clear();
+        }
+        self.emit(Event::NotificationsChanged { id: id.to_string() });
     }
 
     pub fn notification(&self, id: &str, number: u64) -> Option<Notification> {
@@ -754,7 +824,7 @@ impl Core {
                 return Err(CoreError("not-clearable".into()));
             }
             self.send_cancel(id, &phone.entries[at].key)?;
-            phone.entries.remove(at);
+            phone.clear_where(|e| e.shown.number == number);
         }
         self.notifications_gone(id, vec![number]);
         Ok(())
@@ -770,7 +840,7 @@ impl Core {
         let mut gone = vec![];
         let mut failed = None;
         if let Some(phone) = self.notes().phones.get_mut(id) {
-            gone = phone.drop_where(|e| {
+            gone = phone.clear_where(|e| {
                 e.shown.clearable
                     && failed.is_none()
                     && match self.send_cancel(id, &e.key) {
@@ -874,6 +944,7 @@ impl Core {
             let mut gone = vec![];
             if !show {
                 gone = phone.drop_where(|_| true);
+                phone.cleared.clear();
                 phone.icons.clear();
             } else if hidden {
                 for e in &phone.entries {
@@ -915,6 +986,7 @@ impl Core {
             phone.stored = stored;
             phone.unsaved = false;
             let gone = if choice == Choice::Never {
+                phone.cleared.retain(|(_, n)| n.app != app);
                 phone.drop_where(|e| e.shown.app == app)
             } else {
                 vec![]
@@ -936,6 +1008,11 @@ impl Core {
             id: id.to_string(),
             number,
         });
+    }
+
+    /// Has a window show what was cleared lately: number 0, which no notification has.
+    pub fn show_cleared(&self, id: &str) {
+        self.show_notification(id, 0);
     }
 
     /// The notification to show, once; an empty id when there is none.

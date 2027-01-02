@@ -27,6 +27,8 @@ pub enum Command {
     Overview,
     Files,
     Refresh,
+    Cleared,
+    ForgetCleared,
     Settings,
     Shortcuts,
     About,
@@ -117,6 +119,8 @@ impl Command {
             Command::Overview => fl!("overview"),
             Command::Files => fl!("files"),
             Command::Refresh => fl!("menu-refresh"),
+            Command::Cleared => fl!("menu-cleared"),
+            Command::ForgetCleared => fl!("cleared-forget"),
             Command::Settings => fl!("menu-settings"),
             Command::Shortcuts => fl!("menu-shortcuts"),
             Command::About => fl!("menu-about", name = crate::APP_NAME),
@@ -162,6 +166,7 @@ pub fn sections() -> Vec<(String, Vec<(String, &'static str)>)> {
         (Overview, "Ctrl+1"),
         (Files, "Ctrl+2"),
         (Refresh, "F5"),
+        (Cleared, "Ctrl+H"),
         (Settings, "Ctrl+,"),
         (Shortcuts, "Ctrl+?"),
     ]);
@@ -215,7 +220,7 @@ pub fn binds() -> HashMap<KeyBind, Command> {
     use Command::*;
     let ch = |c: &str| Key::Character(c.into());
     let named = Key::Named;
-    let table: [(&[Modifier], Key, Command); 33] = [
+    let table: [(&[Modifier], Key, Command); 34] = [
         (&[Ctrl], ch("n"), AddPhone),
         (&[Ctrl], ch("q"), Quit),
         (&[Ctrl], ch("s"), CopyToComputer),
@@ -228,6 +233,7 @@ pub fn binds() -> HashMap<KeyBind, Command> {
         (&[Ctrl], ch("1"), Overview),
         (&[Ctrl], ch("2"), Files),
         (&[], named(Named::F5), Refresh),
+        (&[Ctrl], ch("h"), Cleared),
         (&[Ctrl], ch(","), Settings),
         (&[Ctrl], ch("?"), Shortcuts),
         (&[], named(Named::Enter), Open),

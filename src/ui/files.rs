@@ -11,6 +11,7 @@ use crate::{fl, say, ui};
 use cosmic::iced::{Alignment, Background, Color, ContentFit, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, Theme, theme};
+use cosmic_ext_parts::transfer;
 use cosmic_ext_parts::{empty, named, search};
 
 /// Below this width the date column goes.
@@ -143,7 +144,7 @@ fn title<'a>(app: &App, column: Column, words: String) -> Element<'a, Message> {
 }
 
 /// The preview of the entry at `i`, when it is here.
-fn preview<'a>(app: &'a App, i: usize, e: &PhoneEntry) -> Option<&'a widget::image::Handle> {
+pub fn preview<'a>(app: &'a App, i: usize, e: &PhoneEntry) -> Option<&'a widget::image::Handle> {
     app.previews.get(&Key {
         device: app.files.device.clone(),
         path: app.files.child(i)?,
@@ -365,8 +366,12 @@ fn list<'a>(app: &'a App, wide: bool) -> Element<'a, Message> {
 pub(super) fn working<'a>(app: &'a App, list: Element<'a, Message>) -> Element<'a, Message> {
     let load = app.drag.as_ref().and_then(|d| d.load.clone());
     let list = widget::mouse_area(list).on_press(Message::RowNone);
-    let list = ui::drag::source(list, load);
-    with_menu(app, list)
+    // Never a move: nothing is taken off the phone by dragging.
+    let list = transfer::source(list, app.core.main_window_id(), move || load.clone())
+        .on_begin(Message::DragBegin)
+        .on_start(Message::DragOut)
+        .on_end(Message::DragEnd);
+    with_menu(app, list.into())
 }
 
 /// `content` with the menu of the right button.

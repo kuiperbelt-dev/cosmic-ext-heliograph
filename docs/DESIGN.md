@@ -249,6 +249,9 @@ opened by the daemon.
 - A reply goes to the phone's latest reply id for that notification, at most once: the entry is then `answered` until
   something new arrives in it. The protocol has no receipt, so a reply handed to a link that is dying is marked sent. The app showing the reply back is not new, once, and not
   when the words come from the sender who was answered.
+- What was cleared, here or on the phone, stays readable for 24 hours, at most 100 per phone, in memory only. Only
+  clearable ones are kept, the same words once. Turning notifications off, choosing `never` for the app and
+  unpairing drop them.
 - Removing sends `{"cancel": <id>}`; it needs the phone connected.
 - Limits: 100 notifications and 200 apps per phone, 4,000 characters of text, the last 20 messages of a conversation,
   300 notifications and 6 popup alerts per 10 s. Invisible and direction-changing characters are removed; popup
@@ -391,6 +394,8 @@ window also starts it itself when nobody owns the name. At login `/etc/xdg/autos
 | `FetchOlderPictures`, `CancelOlderPictures` | `s` id | fetching needs the switch on |
 | `PictureStatus` | `s` id | `a{sv}`: the check under way (`busy` b, `done`, `total` u, `bytes_done`, `bytes_total` t) and the last one (`last_time` x in ms since 1970 or 0, `last_copied`, `last_failed` u, `error` s); `left_out` (u): pictures on the phone from before the switch was turned on that are not here |
 | `Notifications` | `s` id | `aa{sv}`, newest first, also while the phone is away: `n` (t: this daemon's number, the same while the phone shows it), `app`, `title`, `text`, `group` (s), `conversation` (`a(ss)` sender and text, oldest first), `time` (x, ms since 1970), `silent`, `clearable`, `can_reply`, `answered` (b), `icon` (s, empty for none) |
+| `ClearedNotifications` | `s` id | the same, for what was cleared in the last 24 hours |
+| `ForgetCleared` | `s` id | empties that list |
 | `NotificationIcon` | `s` id, `s` icon | `ay` a PNG, empty when there is none |
 | `RemoveNotification` | `s` id, `t` n | removes it on the phone too; only a clearable one |
 | `ClearNotifications` | `s` id | `u`, how many clearable ones were removed |
@@ -398,7 +403,8 @@ window also starts it itself when nobody owns the name. At login `/etc/xdg/autos
 | `NotificationSettings` | `s` id | `a{sv}`: `show`, `text` (b), `apps` (`a(ss)` name and `popup`, `list` or `never`), by name |
 | `SetNotificationSettings` | `s` id, `b` show, `b` text | works while the phone is away |
 | `SetNotificationApp` | `s` id, `s` app, `s` choice | an app of the list; `never` drops its notifications |
-| `TakeShownNotification` | | `s` id, `t` n: the clicked popup's, once; empty id for none |
+| `ShowCleared` | `s` id | has the window show the cleared ones, as `ShowNotification` with n 0 |
+| `TakeShownNotification` | | `s` id, `t` n: the clicked popup's, once; empty id for none, n 0 for the cleared ones |
 
 The errors of `RemoveNotification`, `ClearNotifications` and `ReplyNotification` are, as the message:
 `device is not connected`, `notification-gone`, `not-clearable`, `changed`, `no-reply`, `already-answered`, `reply-empty`,

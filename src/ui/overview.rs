@@ -589,10 +589,22 @@ fn notified<'a>(app: &'a App, d: &Device) -> Option<&'a Notes> {
 
 fn notifications<'a>(app: &'a App, d: &'a Device, notes: &'a Notes) -> Element<'a, Message> {
     let sp = theme::spacing();
-    let mut head = row::with_capacity(3)
+    let mut head = row::with_capacity(4)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
         .push(text::heading(fl!("notifications")).width(Length::Fill));
+    if !app.cleared().is_empty() {
+        let cleared =
+            button::icon(widget::icon::from_name("document-open-recent-symbolic").size(16))
+                .name(fl!("menu-cleared"))
+                .on_press(Message::Command(Command::Cleared));
+        let tip = text::body(fl!("menu-cleared"));
+        head = head.push(widget::tooltip(
+            cleared,
+            tip,
+            widget::tooltip::Position::Bottom,
+        ));
+    }
     if notes.all || notes.more() {
         let words = if notes.all {
             fl!("show-fewer")

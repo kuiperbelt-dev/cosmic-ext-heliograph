@@ -268,10 +268,6 @@ impl Notes {
         let below = self.over_rest && !self.away && !self.shown.is_empty();
         if below || self.typing {
             next.truncate(self.shown.len());
-            // The line under a stack takes room too.
-            let lines = self.shown.iter().filter(|e| e.rest > 0).count();
-            let stacks = next.iter_mut().filter(|e| e.rest > 0);
-            stacks.skip(lines).for_each(|e| e.rest = 0);
         }
         self.shown = next;
     }
@@ -354,18 +350,21 @@ impl Notes {
                 });
             }
             Act::Remove(number) => {
-                // The next entry moves up under the pointer: a second click is not meant for it.
-                if self.removed_at.is_some_and(|t| t.elapsed() < DOUBLE_CLICK) {
+                if self.clicked_twice() {
                     return None;
                 }
-                self.removed_at = Some(Instant::now());
                 // One the phone has removed already only has to leave the screen.
                 let gone = self.shown.iter().any(|e| e.gone && e.note.number == number);
                 self.leave(&[number]);
                 return (!gone).then_some(Call::Remove(number));
             }
             Act::Clear => return self.clear(|_| true),
-            Act::ClearApp(app) => return self.clear(|n| n.app == app),
+            Act::ClearApp(app) => {
+                if self.clicked_twice() {
+                    return None;
+                }
+                return self.clear(|n| n.app == app);
+            }
             Act::Stack(app) => {
                 self.close_reply();
                 self.turn(app);
@@ -386,6 +385,16 @@ impl Notes {
             }
         }
         None
+    }
+
+    /// Whether this removal is the second click of a double one. The next entry has moved up under
+    /// the pointer by then, and the click is not meant for it.
+    fn clicked_twice(&mut self) -> bool {
+        let twice = self.removed_at.is_some_and(|t| t.elapsed() < DOUBLE_CLICK);
+        if !twice {
+            self.removed_at = Some(Instant::now());
+        }
+        twice
     }
 
     fn clear(&mut self, which: impl Fn(&Note) -> bool) -> Option<Call> {
@@ -551,6 +560,7 @@ mod tests {
         assert_eq!(notes.shown[0].rest, 1);
         notes.act(Act::Stack("Chat".into()));
         assert_eq!(shown(&notes), [2, 1, 9]);
+        std::thread::sleep(DOUBLE_CLICK);
         // The phone removes one, and the app's own button clears the other, not the other app's.
         notes.arrived(vec![note(9), of_one_app(1)]);
         let clear = notes.act(Act::ClearApp("Chat".into()));

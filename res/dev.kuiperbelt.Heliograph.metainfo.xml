@@ -59,6 +59,20 @@
   </provides>
 
   <releases>
+    <release version="0.5.0" date="2027-01-01">
+      <description>
+        <ul>
+          <li>View &gt; Recently cleared (Ctrl+H) lists the notifications cleared in the last 24 hours. The panel popup has it too</li>
+          <li>The panel popup is shorter: a number beside the app opens its stack, messages have two lines, and what cannot be used is left out</li>
+          <li>White app icons stand on a dark tile, so they can be seen on a light theme</li>
+          <li>Notifications that came without their text, such as Reddit's, now show it where the phone sends it</li>
+          <li>Popups of phone notifications stay longer: 5 seconds instead of 3, or up to 8 where COSMIC allows it</li>
+          <li>The cross of a closed stack of notifications clears the whole stack</li>
+          <li>Files dragged out of the phone's list can also go into apps that are shut off from your files, such as many from Flathub. A text field gets their names</li>
+          <li>A picture dragged out of the phone's list shows as a small copy on the pointer</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2027-01-01">
       <description>
         <ul>

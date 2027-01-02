@@ -2,6 +2,8 @@
 
 use crate::fl;
 use crate::format;
+use crate::gallery;
+use crate::model::Note;
 use crate::notes::{Act, Entry, Notes, Reply};
 use crate::ui;
 use cosmic::iced::{Alignment, ContentFit, Length};
@@ -21,7 +23,38 @@ const TILE: f32 = 30.0;
 const FITS: usize = 24;
 
 /// The notifications' own icons, by name.
-pub type Pictures = HashMap<String, image::Handle>;
+pub type Pictures = HashMap<String, Picture>;
+
+pub struct Picture {
+    handle: image::Handle,
+    /// Only a white shape, which needs something dark behind it.
+    white: bool,
+}
+
+impl Picture {
+    pub fn new(png: Vec<u8>) -> Picture {
+        Picture {
+            white: is_white(&png),
+            handle: image::Handle::from_bytes(png),
+        }
+    }
+}
+
+/// Whether what is seen of a picture is white, with nothing around it.
+fn is_white(png: &[u8]) -> bool {
+    let Some(picture) = gallery::decode_bytes(png, 4 * 1024 * 1024, None) else {
+        return false;
+    };
+    let pixels = picture.into_rgba8();
+    let all = pixels.pixels().len();
+    let seen = pixels.pixels().filter(|p| p[3] > 127);
+    let (mut count, mut white) = (0, 0);
+    for p in seen {
+        count += 1;
+        white += usize::from(p.0[..3].iter().all(|c| *c > 225));
+    }
+    count > 0 && count * 10 < all * 9 && white * 20 > count * 19
+}
 
 /// Where the entries stand, and what that changes about them.
 pub struct Look<'a> {
@@ -31,8 +64,8 @@ pub struct Look<'a> {
     /// The time beside the app's name; the popup has no room for it.
     pub time: bool,
     pub military: bool,
-    /// Every message has its whole text in a tooltip: the popup is too narrow to tell which
-    /// are cut.
+    /// A message has two lines, and its whole text in a tooltip: the popup is too narrow to tell
+    /// which are cut.
     pub popup: bool,
 }
 
@@ -44,15 +77,16 @@ fn cut(text: &str, most: usize) -> String {
     short
 }
 
-fn picture<'a>(look: &Look<'a>, e: &Entry) -> Element<'a, Act> {
-    match look.pictures.get(&e.note.icon) {
-        Some(handle) => image(handle.clone())
+fn picture<'a>(look: &Look<'a>, n: &Note) -> Element<'a, Act> {
+    match look.pictures.get(&n.icon) {
+        Some(p) if p.white => ui::dark_tile(p.handle.clone(), TILE),
+        Some(p) => image(p.handle.clone())
             .width(Length::Fixed(TILE))
             .height(Length::Fixed(TILE))
             .content_fit(ContentFit::Contain)
             .border_radius(theme::active().cosmic().radius_s())
             .into(),
-        None if e.note.can_reply || e.note.answered => {
+        None if n.can_reply || n.answered => {
             ui::tile("format-justify-left-symbolic", TILE, 16, false, false)
         }
         None => ui::tile_of(ui::bell(), TILE, 16),
@@ -94,6 +128,14 @@ fn reply_line<'a>(
     all.into()
 }
 
+/// The start of a message on two lines of the popup, which are narrower beside a reply button.
+/// Cut by its length: text that is given two lines and an ellipsis starts the second one with a
+/// space. What is wider than usual loses its end without an ellipsis.
+fn two_lines<'a>(message: &str, narrow: bool) -> Element<'a, Act> {
+    let words = text::body(cut(message, if narrow { 46 } else { 58 })).width(Length::Fill);
+    container(words).max_height(40.0).clip(true).into()
+}
+
 /// One entry, with its reply line when that is open.
 fn entry<'a>(look: &Look<'a>, notes: &'a Notes, e: &'a Entry, first: bool) -> Element<'a, Act> {
     let sp = theme::spacing();
@@ -120,16 +162,26 @@ fn entry<'a>(look: &Look<'a>, notes: &'a Notes, e: &'a Entry, first: bool) -> El
         // A long title takes the line and ends in an ellipsis; what is left is the app's.
         .push(ui::line(text::heading(title.clone())).width(Length::Shrink))
         .push(ui::line(text::caption(second)));
-    let mut words = column::with_capacity(2).width(Length::Fill).push(head);
+    let mut heading = row::with_capacity(2)
+        .align_y(Alignment::Center)
+        .push(container(head).width(Length::Fill));
+    if e.rest > 0 {
+        heading = heading.push(count(e, notes.is_open(&n.app)));
+    }
+    let mut words = column::with_capacity(2).width(Length::Fill).push(heading);
     // With the reply open the message is there in full, as it was, so that the line stays put.
     let body: Element<'a, Act> = match reply {
         Some(r) => text::body(cut(&r.opened, OPENED)).into(),
         None => {
             let first = n.text.replace('\n', " ");
-            let body = ui::line(text::body(first.clone()));
+            let body: Element<'a, Act> = if look.popup {
+                two_lines(&first, n.can_reply)
+            } else {
+                ui::line(text::body(first.clone())).into()
+            };
             // Only a message that may not fit its line has the whole of it in a tooltip.
             if !look.popup && first.chars().count() <= FITS && first == n.text {
-                body.into()
+                body
             } else {
                 widget::tooltip(
                     body,
@@ -140,31 +192,60 @@ fn entry<'a>(look: &Look<'a>, notes: &'a Notes, e: &'a Entry, first: bool) -> El
             }
         }
     };
-    words = words.push(body);
+    if reply.is_some() || !n.text.is_empty() {
+        words = words.push(body);
+    }
+    // All of the words open the stack too, a larger target than the number.
+    let words: Element<'a, Act> = if e.rest > 0 && reply.is_none() {
+        widget::mouse_area(words)
+            .on_press(Act::Stack(n.app.clone()))
+            .into()
+    } else {
+        words.into()
+    };
     let mut top = row::with_capacity(4)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(picture(look, e))
+        .push(picture(look, n))
         .push(words);
     let can = look.reachable && !e.gone;
     let can_clear = can || e.gone;
     if n.answered {
         top = top.push(text::caption(fl!("answered")));
     } else if n.can_reply && (reply.is_none() || changed) {
-        let open = button::standard(fl!("reply"));
-        top = top.push(open.on_press_maybe(can.then_some(Act::Reply(n.number))));
+        let act = can.then_some(Act::Reply(n.number));
+        // The popup has no room for the word.
+        top = top.push(if look.popup {
+            let open = button::icon(ui::reply())
+                .name(fl!("reply"))
+                .on_press_maybe(act);
+            widget::tooltip(
+                open,
+                text::body(fl!("reply")),
+                widget::tooltip::Position::Bottom,
+            )
+            .into()
+        } else {
+            Element::from(button::standard(fl!("reply")).on_press_maybe(act))
+        });
     }
     // The room of the cross is kept, so that the buttons of all entries line up.
-    let cross: Element<'a, Act> = if n.clearable {
-        let cross = button::icon(icon::from_name("window-close-symbolic").size(16))
-            .name(fl!("clear"))
-            .on_press_maybe(can_clear.then_some(Act::Remove(n.number)));
-        widget::tooltip(
-            cross,
-            text::body(fl!("clear")),
-            widget::tooltip::Position::Bottom,
+    // The cross of a closed stack is for all of it.
+    let stacked = e.rest > 0 && !notes.is_open(&n.app);
+    let (clearable, tip, act) = if stacked {
+        (
+            n.clearable || notes.app_clearable(&n.app),
+            fl!("clear-count", count = (e.rest as i64 + 1)),
+            Act::ClearApp(n.app.clone()),
         )
-        .into()
+    } else {
+        (n.clearable, fl!("clear"), Act::Remove(n.number))
+    };
+    let cross: Element<'a, Act> = if clearable {
+        let cross = button::icon(icon::from_name("window-close-symbolic").size(16))
+            .name(tip.clone())
+            .on_press_maybe(can_clear.then_some(act));
+        widget::tooltip(cross, text::body(tip), widget::tooltip::Position::Bottom).into()
     } else {
         widget::space::horizontal()
             .width(Length::Fixed(32.0))
@@ -185,11 +266,33 @@ fn entry<'a>(look: &Look<'a>, notes: &'a Notes, e: &'a Entry, first: bool) -> El
     all.into()
 }
 
-/// The line under an app's first entry: what else the app has.
-fn stack_line<'a>(look: &Look<'a>, notes: &Notes, e: &Entry) -> Element<'a, Act> {
-    let app = &e.note.app;
-    let open = notes.is_open(app);
-    let (words, arrow) = if open {
+/// One notification to read only, with its text in full.
+pub fn whole<'a>(look: &Look<'a>, n: &'a Note) -> Element<'a, Act> {
+    let sp = theme::spacing();
+    let title = if n.title.is_empty() { &n.app } else { &n.title };
+    let when = format::when(n.time_ms).map(|w| w.short(look.military));
+    let from = match when {
+        Some(time) => fl!("note-app-time", app = n.app.clone(), time = time),
+        None => n.app.clone(),
+    };
+    let mut words = column::with_capacity(3)
+        .width(Length::Fill)
+        .push(text::heading(title.clone()))
+        .push(text::caption(from));
+    if !n.text.is_empty() {
+        words = words.push(text::body(n.text.clone()));
+    }
+    row::with_capacity(2)
+        .spacing(sp.space_xs)
+        .push(picture(look, n))
+        .push(words)
+        .into()
+}
+
+/// How many an app has, which opens and closes its stack.
+fn count<'a>(e: &Entry, open: bool) -> Element<'a, Act> {
+    let sp = theme::spacing();
+    let (tip, arrow) = if open {
         (fl!("show-fewer"), "pan-up-symbolic")
     } else {
         (
@@ -197,21 +300,26 @@ fn stack_line<'a>(look: &Look<'a>, notes: &Notes, e: &Entry) -> Element<'a, Act>
             "pan-down-symbolic",
         )
     };
-    let mut line = row::with_capacity(3)
+    let inside = row::with_capacity(2)
         .align_y(Alignment::Center)
-        .push(
-            button::text(words)
-                .trailing_icon(icon::from_name(arrow).size(16))
-                .on_press(Act::Stack(app.clone())),
-        )
-        .push(widget::space::horizontal());
-    if open {
-        let can = look.reachable && notes.app_clearable(app);
-        let clear = button::text(fl!("clear-these"));
-        line = line.push(clear.on_press_maybe(can.then(|| Act::ClearApp(app.clone()))));
-    }
-    // The button's own padding stands left of its words.
-    container(line).padding([0, 0, 0, TILE as u16]).into()
+        .push(text::caption_heading((e.rest + 1).to_string()))
+        .push(icon::from_name(arrow).size(16));
+    let button = button::custom(inside)
+        .padding([0, sp.space_xxxs, 0, sp.space_xxs])
+        .class(theme::Button::Text)
+        .name(tip.clone())
+        .on_press(Act::Stack(e.note.app.clone()));
+    widget::tooltip(button, text::body(tip), widget::tooltip::Position::Bottom).into()
+}
+
+/// The line under the first entry of an open stack.
+fn clear_line<'a>(look: &Look<'a>, notes: &Notes, app: &str) -> Element<'a, Act> {
+    let can = look.reachable && notes.app_clearable(app);
+    let clear = button::text(fl!("clear-these"));
+    row::with_capacity(2)
+        .push(widget::space::horizontal())
+        .push(clear.on_press_maybe(can.then(|| Act::ClearApp(app.to_string()))))
+        .into()
 }
 
 /// The entries on screen, one element for each app; `wrap` puts each entry into what the caller
@@ -227,8 +335,8 @@ pub fn entries<'a, M: Clone + 'static>(
         let mut all = column::with_capacity(stack.len() + 1).spacing(gap);
         for (i, e) in stack.iter().enumerate() {
             all = all.push(wrap(e.note.number, entry(look, notes, e, i == 0).map(map)));
-            if e.rest > 0 {
-                all = all.push(stack_line(look, notes, e).map(map));
+            if e.rest > 0 && notes.is_open(&e.note.app) {
+                all = all.push(clear_line(look, notes, &e.note.app).map(map));
             }
         }
         all.into()

@@ -18,6 +18,7 @@ use cosmic::iced::widget::operation;
 use cosmic::iced::widget::scrollable::AbsoluteOffset;
 use cosmic::widget;
 use cosmic_ext_parts::search;
+use cosmic_ext_parts::transfer::{Load, portal_key};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ const SETTLE: Duration = Duration::from_millis(600);
 const SLOW: Duration = Duration::from_millis(500);
 /// The answer for a file that no program here shows.
 const NO_PREVIEW: &str = "no-preview";
+/// How long a drag waits for the portal before it goes without its key.
+const PORTAL_WAIT: Duration = Duration::from_secs(1);
 
 /// A move of the keyboard: up or down by lines, or back and forth by entries.
 #[derive(Clone, Copy)]
@@ -158,15 +161,28 @@ impl App {
         ])
     }
 
+    fn known_pictures(&self) -> Vec<String> {
+        self.note_pictures.keys().cloned().collect()
+    }
+
     pub fn fetch_notes(&self, id: String) -> Task<Message> {
         if id.is_empty() {
             return Task::none();
         }
-        let known = self.note_pictures.keys().cloned().collect();
-        self.ask(|p| async move {
+        let (shown, known) = (id == self.phone.id, self.known_pictures());
+        let notes = self.ask(|p| async move {
             let answer = client::notes(&p, &id, known).await;
             Message::Notes(id, answer)
-        })
+        });
+        if !shown {
+            return notes;
+        }
+        let (id, known) = (self.phone.id.clone(), self.known_pictures());
+        let cleared = self.ask(|p| async move {
+            let answer = client::cleared(&p, &id, known).await;
+            Message::Cleared(id, answer.unwrap_or_default())
+        });
+        Task::batch([notes, cleared])
     }
 
     pub fn fetch_note_settings(&self) -> Task<Message> {
@@ -631,12 +647,15 @@ impl App {
         let Some(label) = label.filter(|_| !paths.is_empty()) else {
             return Task::none();
         };
+        let entry = self.files.entries.get(index).filter(|_| paths.len() == 1);
+        let looks = entry.and_then(|e| crate::ui::files::preview(self, index, e).cloned());
         self.drags += 1;
         let serial = self.drags;
         self.drag = Some(Drag {
             serial,
             paths,
             label,
+            looks,
             load: None,
         });
         self.ask(move |p| async move {
@@ -647,32 +666,56 @@ impl App {
     }
 
     pub fn drag_ready(&mut self, serial: u64, folder: Result<String, String>) -> Task<Message> {
-        let window = self.core.main_window_id();
-        let Some(drag) = self.drag.as_mut().filter(|d| d.serial == serial) else {
+        let Some(drag) = self.drag.as_ref().filter(|d| d.serial == serial) else {
             return Task::none();
         };
-        match (folder, window) {
-            (Ok(folder), Some(window)) => {
-                let folder = PathBuf::from(folder);
-                let files = drag
-                    .paths
-                    .iter()
-                    .map(|p| folder.join(p.trim_start_matches('/')))
-                    .collect();
-                drag.load = Some(crate::ui::drag::Load {
-                    files,
-                    label: drag.label.clone(),
-                    window,
-                });
-                self.mounts = folder.parent().map(PathBuf::from);
-                Task::none()
-            }
-            (Err(code), _) => {
+        let folder = match folder {
+            Ok(folder) => PathBuf::from(folder),
+            Err(code) => {
                 self.drag = None;
-                self.toast(crate::say::phone_files(&code))
+                return self.toast(crate::say::phone_files(&code));
             }
-            _ => Task::none(),
-        }
+        };
+        let files: Vec<PathBuf> = drag
+            .paths
+            .iter()
+            .map(|p| folder.join(p.trim_start_matches('/')))
+            .collect();
+        self.mounts = folder.parent().map(PathBuf::from);
+        // A portal that does not answer holds the drag up for a moment only.
+        let without = files.clone();
+        Task::batch([
+            portal_key(files.clone())
+                .map(move |key| cosmic::Action::App(Message::DragLoad(serial, files.clone(), key))),
+            cosmic::task::future(async move {
+                tokio::time::sleep(PORTAL_WAIT).await;
+                Message::DragLoad(serial, without, None)
+            }),
+        ])
+    }
+
+    /// The files are ready to be put on the pointer. The first answer for a drag counts.
+    pub fn drag_load(&mut self, serial: u64, files: &[PathBuf], key: Option<String>) {
+        let Some(drag) = self
+            .drag
+            .as_mut()
+            .filter(|d| d.serial == serial && d.load.is_none())
+        else {
+            return;
+        };
+        let names: Vec<_> = files
+            .iter()
+            .filter_map(|f| f.file_name())
+            .map(|n| n.to_string_lossy())
+            .collect();
+        let load = Load::new(drag.label.clone())
+            .files(files)
+            .portal(key)
+            .text(names.join("\n"));
+        drag.load = Some(match drag.looks.take() {
+            Some(picture) => load.looks(picture),
+            None => load,
+        });
     }
 
     pub fn copy_picture(&mut self, path: PathBuf) -> Task<Message> {
@@ -1263,6 +1306,8 @@ impl App {
                 };
                 Task::batch([self.fetch_devices(), self.load_view(), check])
             }
+            Command::Cleared if !self.phone.id.is_empty() => self.toggle(Drawer::Cleared),
+            Command::ForgetCleared => self.act("ForgetCleared", self.phone.id.clone()),
             Command::Settings => self.toggle(Drawer::Settings),
             Command::Shortcuts => self.toggle(Drawer::Shortcuts),
             Command::About => self.toggle(Drawer::About),

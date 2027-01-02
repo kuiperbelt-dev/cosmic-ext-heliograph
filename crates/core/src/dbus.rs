@@ -52,6 +52,23 @@ impl Api {
     }
 }
 
+fn notification(n: crate::notifications::Notification) -> HashMap<String, OwnedValue> {
+    HashMap::from([
+        ("n".to_string(), ov(n.number)),
+        ("app".to_string(), ov(n.app)),
+        ("title".to_string(), ov(n.title)),
+        ("text".to_string(), ov(n.text)),
+        ("group".to_string(), ov(n.group)),
+        ("conversation".to_string(), ov(n.conversation)),
+        ("time".to_string(), ov(n.time_ms)),
+        ("silent".to_string(), ov(n.silent)),
+        ("clearable".to_string(), ov(n.clearable)),
+        ("can_reply".to_string(), ov(n.can_reply)),
+        ("answered".to_string(), ov(n.answered)),
+        ("icon".to_string(), ov(n.icon)),
+    ])
+}
+
 #[interface(name = "dev.kuiperbelt.Heliograph.Daemon1")]
 impl Api {
     /// Every known device: paired ones (also when away) and nearby ones. Keys: `id`, `name`,
@@ -277,26 +294,19 @@ impl Api {
     /// `group` (s), `conversation` (a(ss), sender and text), `time` (x, ms since 1970), `silent`,
     /// `clearable`, `can_reply`, `answered` (b), `icon` (s, a name for `NotificationIcon`).
     async fn notifications(&self, id: &str) -> Vec<HashMap<String, OwnedValue>> {
-        self.core
-            .notifications(id)
-            .into_iter()
-            .map(|n| {
-                HashMap::from([
-                    ("n".to_string(), ov(n.number)),
-                    ("app".to_string(), ov(n.app)),
-                    ("title".to_string(), ov(n.title)),
-                    ("text".to_string(), ov(n.text)),
-                    ("group".to_string(), ov(n.group)),
-                    ("conversation".to_string(), ov(n.conversation)),
-                    ("time".to_string(), ov(n.time_ms)),
-                    ("silent".to_string(), ov(n.silent)),
-                    ("clearable".to_string(), ov(n.clearable)),
-                    ("can_reply".to_string(), ov(n.can_reply)),
-                    ("answered".to_string(), ov(n.answered)),
-                    ("icon".to_string(), ov(n.icon)),
-                ])
-            })
-            .collect()
+        let all = self.core.notifications(id);
+        all.into_iter().map(notification).collect()
+    }
+
+    /// What was cleared in the last day, here or on the phone, newest first, with the same keys.
+    /// Kept in memory only.
+    async fn cleared_notifications(&self, id: &str) -> Vec<HashMap<String, OwnedValue>> {
+        let all = self.core.cleared_notifications(id);
+        all.into_iter().map(notification).collect()
+    }
+
+    async fn forget_cleared(&self, id: &str) {
+        self.core.forget_cleared(id);
     }
 
     /// A PNG, empty when there is none by that name.
@@ -356,8 +366,13 @@ impl Api {
             .map_err(failed)
     }
 
+    /// Has a window, open or about to start, show the list of cleared notifications.
+    async fn show_cleared(&self, id: &str) {
+        self.core.show_cleared(id);
+    }
+
     /// The notification whose popup was clicked, once: the phone's id, empty for none, and its
-    /// number.
+    /// number, or 0 for the list of cleared ones.
     async fn take_shown_notification(&self) -> (String, u64) {
         self.core.take_shown_notification()
     }
